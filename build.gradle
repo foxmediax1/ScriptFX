@@ -1,3 +1,4 @@
+
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -9,7 +10,7 @@ plugins {
 repositories {
 	mavenLocal()
 	mavenCentral()
-	maven { url = "https://maven.fabricmc.net/" } // Fabric API и Language Kotlin
+	maven { url = "https://maven.fabricmc.net/" }
 
 	// GeckoLib
 	maven {
@@ -29,10 +30,10 @@ repositories {
 		url 'https://maven.izzel.io/releases/'
 	}
 
-	// AAA Particles и AAA Particles: World (используют Modrinth Maven)
+	// AAA Particles и AAA Particles: World
 	maven { url = "https://api.modrinth.com/maven" }
 
-	// Modrinth Maven (для VFX Weaver, AAA Particles, AAA Particles: World)
+	// Modrinth Maven
 	maven {
 		name = "Modrinth"
 		url = "https://api.modrinth.com/maven"
@@ -52,7 +53,7 @@ fabricApi {
 }
 
 dependencies {
-	// To change the versions see the gradle.properties file
+	// Minecraft и Fabric
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
@@ -75,21 +76,22 @@ dependencies {
 	implementation "curse.maven:aaa-particles-979809:8402887"
 	include "curse.maven:aaa-particles-979809:8402887"
 
-	// AAA Particles: World (локально)
-	implementation "com.local:aaa-particles-world:2.0.0"
-	include "com.local:aaa-particles-world:2.0.0"
+	// AAA Particles: World — локальный JAR из libs
+	implementation files("libs/aaa_particles_world-fabric-26.1.2-2.0.0.jar")
+	include files("libs/aaa_particles_world-fabric-26.1.2-2.0.0.jar")
 
 	// Fabric Language Kotlin
 	implementation "net.fabricmc:fabric-language-kotlin:${project.kotlin_loader_version}"
 	include "net.fabricmc:fabric-language-kotlin:${project.kotlin_loader_version}"
 
-	// JUnit 5 для тестов
+	// JUnit 5
 	testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 
-	// Kotlin test (для assertIs, assertNull и т.д.)
+	// Kotlin test
 	testImplementation "org.jetbrains.kotlin:kotlin-test-junit5"
 
+	// Mockito
 	testImplementation "org.mockito:mockito-core:5.11.0"
 
 	// Arc3D
@@ -127,7 +129,7 @@ processResources {
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 25      // Java 25 для 26.1
+	it.options.release = 25
 	it.options.encoding = 'UTF-8'
 }
 
@@ -149,7 +151,6 @@ jar {
 	}
 }
 
-// configure the maven publication
 publishing {
 	publications {
 		create("mavenJava", MavenPublication) {
@@ -157,7 +158,6 @@ publishing {
 		}
 	}
 
-	// See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
 	repositories {
 	}
 }
