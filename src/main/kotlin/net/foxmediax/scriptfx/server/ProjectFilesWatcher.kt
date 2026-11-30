@@ -25,19 +25,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Несколько событий экспорта объединяются в один callback.
  *
  * WatchService работает в отдельном daemon-потоке.
- * Сам callback должен передать работу в главный поток сервера.
+ * Callback вызывается из этого потока, поэтому вызывающая сторона
+ * должна передавать работу в главный поток сервера.
  */
 class ProjectFilesWatcher private constructor(
     private val watchService: WatchService,
     private val onChange: () -> Unit
 ) : AutoCloseable {
-
-    private companion object {
-        const val THREAD_NAME = "ScriptFX-Project-Files-Watcher"
-
-        const val POLL_INTERVAL_MS = 100L
-        const val DEBOUNCE_MS = 750L
-    }
 
     private val closed = AtomicBoolean(false)
 
@@ -98,6 +92,7 @@ class ProjectFilesWatcher private constructor(
                         "Не удалось просмотреть '$file': " +
                                 (error.message ?: "ошибка доступа")
                     )
+
                     return FileVisitResult.CONTINUE
                 }
             }
@@ -129,6 +124,12 @@ class ProjectFilesWatcher private constructor(
         }
     }
 
+    /**
+     * Основной цикл наблюдения.
+     *
+     * События объединяются по времени: callback вызывается
+     * только после завершения серии файловых изменений.
+     */
     private fun watchLoop() {
         var lastRelevantChangeAt = 0L
 
@@ -146,7 +147,9 @@ class ProjectFilesWatcher private constructor(
                         for (event in key.pollEvents()) {
                             val kind = event.kind()
 
-                            if (kind == StandardWatchEventKinds.OVERFLOW) {
+                            if (
+                                kind == StandardWatchEventKinds.OVERFLOW
+                            ) {
                                 lastRelevantChangeAt = System.nanoTime()
                                 continue
                             }
@@ -172,7 +175,8 @@ class ProjectFilesWatcher private constructor(
                                     ScriptFXLog.warn(
                                         "Не удалось подключить новую папку " +
                                                 "'$changedPath' к наблюдению: " +
-                                                (error.message ?: "неизвестная ошибка")
+                                                (error.message
+                                                    ?: "неизвестная ошибка")
                                     )
                                 }
                             }
@@ -194,6 +198,7 @@ class ProjectFilesWatcher private constructor(
 
                 if (lastRelevantChangeAt != 0L) {
                     val elapsed = System.nanoTime() - lastRelevantChangeAt
+
                     val debounceNanos = TimeUnit.MILLISECONDS.toNanos(
                         DEBOUNCE_MS
                     )
@@ -238,17 +243,26 @@ class ProjectFilesWatcher private constructor(
         }
 
         thread.interrupt()
+
         watchKeys.clear()
         watchedDirectories.clear()
     }
 
+    /**
+     * Единственный companion object класса.
+     *
+     * Содержит константы, фабрику и проверку событий.
+     */
     companion object {
 
+        private const val THREAD_NAME =
+            "ScriptFX-Project-Files-Watcher"
+
+        private const val POLL_INTERVAL_MS = 100L
+        private const val DEBOUNCE_MS = 750L
+
         /**
-         * Создаёт наблюдатель и запускает его daemon-поток.
-         *
-         * При ошибке инициализации выбрасывает исключение:
-         * вызывающая сторона должна оставить ручную перезагрузку доступной.
+         * Создаёт наблюдатель и запускает daemon-поток.
          */
         fun start(
             root: Path,
@@ -257,7 +271,10 @@ class ProjectFilesWatcher private constructor(
             val absoluteRoot = root.toAbsolutePath().normalize()
 
             if (
-                Files.exists(absoluteRoot, LinkOption.NOFOLLOW_LINKS) &&
+                Files.exists(
+                    absoluteRoot,
+                    LinkOption.NOFOLLOW_LINKS
+                ) &&
                 Files.isSymbolicLink(absoluteRoot)
             ) {
                 throw IOException(
@@ -268,7 +285,6 @@ class ProjectFilesWatcher private constructor(
             Files.createDirectories(absoluteRoot)
 
             val canonicalRoot = absoluteRoot.toRealPath()
-
             val watchService = FileSystems.getDefault().newWatchService()
 
             val watcher = ProjectFilesWatcher(
@@ -288,7 +304,8 @@ class ProjectFilesWatcher private constructor(
         }
 
         /**
-         * Проверка события вынесена отдельно для unit-тестов.
+         * Определяет, должно ли файловое событие вызывать
+         * перезагрузку игровых данных.
          */
         internal fun shouldReloadFor(
             path: Path,
@@ -313,9 +330,6 @@ class ProjectFilesWatcher private constructor(
                         kind == StandardWatchEventKinds.ENTRY_DELETE
             }
 
-            // Создание или удаление каталогов может означать экспорт
-            // целой группы файлов, даже если отдельные события файлов
-            // уже не доступны наблюдателю.
             val hasNoExtension = !fileName.contains('.')
 
             return hasNoExtension &&
