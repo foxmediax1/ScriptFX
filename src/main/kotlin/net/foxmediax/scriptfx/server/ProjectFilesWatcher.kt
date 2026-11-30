@@ -21,12 +21,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Отслеживает изменения экспортированных проектов ScriptFX.
  *
- * Следит за .sfxs и JSON-файлами внутри config/scriptfx/projects.
- * Несколько событий экспорта объединяются в один callback.
+ * Поддерживаемые runtime-файлы:
+ * - .sfxs — сценарии;
+ * - .fxnpc — определения NPC;
+ * - .fxquest — определения квестов;
+ * - .fxgraph — графы;
+ * - .json — HUD, триггеры и частицы;
+ * - .ogg — аудио;
+ * - .mp4 — видео.
  *
+ * Несколько событий экспорта объединяются в один callback.
  * WatchService работает в отдельном daemon-потоке.
- * Callback вызывается из этого потока, поэтому вызывающая сторона
- * должна передавать работу в главный поток сервера.
  */
 class ProjectFilesWatcher private constructor(
     private val watchService: WatchService,
@@ -45,9 +50,6 @@ class ProjectFilesWatcher private constructor(
         isDaemon = true
     }
 
-    /**
-     * Регистрирует корневую папку и все существующие подпапки.
-     */
     private fun registerTree(root: Path) {
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
             return
@@ -55,7 +57,7 @@ class ProjectFilesWatcher private constructor(
 
         if (Files.isSymbolicLink(root)) {
             throw IOException(
-                "Нельзя отслеживать папку проекта через символическую ссылку: $root"
+                "Нельзя отслеживать папку через символическую ссылку: $root"
             )
         }
 
@@ -92,7 +94,6 @@ class ProjectFilesWatcher private constructor(
                         "Не удалось просмотреть '$file': " +
                                 (error.message ?: "ошибка доступа")
                     )
-
                     return FileVisitResult.CONTINUE
                 }
             }
@@ -124,12 +125,6 @@ class ProjectFilesWatcher private constructor(
         }
     }
 
-    /**
-     * Основной цикл наблюдения.
-     *
-     * События объединяются по времени: callback вызывается
-     * только после завершения серии файловых изменений.
-     */
     private fun watchLoop() {
         var lastRelevantChangeAt = 0L
 
@@ -147,9 +142,7 @@ class ProjectFilesWatcher private constructor(
                         for (event in key.pollEvents()) {
                             val kind = event.kind()
 
-                            if (
-                                kind == StandardWatchEventKinds.OVERFLOW
-                            ) {
+                            if (kind == StandardWatchEventKinds.OVERFLOW) {
                                 lastRelevantChangeAt = System.nanoTime()
                                 continue
                             }
@@ -198,7 +191,6 @@ class ProjectFilesWatcher private constructor(
 
                 if (lastRelevantChangeAt != 0L) {
                     val elapsed = System.nanoTime() - lastRelevantChangeAt
-
                     val debounceNanos = TimeUnit.MILLISECONDS.toNanos(
                         DEBOUNCE_MS
                     )
@@ -243,16 +235,10 @@ class ProjectFilesWatcher private constructor(
         }
 
         thread.interrupt()
-
         watchKeys.clear()
         watchedDirectories.clear()
     }
 
-    /**
-     * Единственный companion object класса.
-     *
-     * Содержит константы, фабрику и проверку событий.
-     */
     companion object {
 
         private const val THREAD_NAME =
@@ -261,9 +247,16 @@ class ProjectFilesWatcher private constructor(
         private const val POLL_INTERVAL_MS = 100L
         private const val DEBOUNCE_MS = 750L
 
-        /**
-         * Создаёт наблюдатель и запускает daemon-поток.
-         */
+        private val RUNTIME_FILE_SUFFIXES = setOf(
+            ".sfxs",
+            ".fxnpc",
+            ".fxquest",
+            ".fxgraph",
+            ".json",
+            ".ogg",
+            ".mp4"
+        )
+
         fun start(
             root: Path,
             onChange: () -> Unit
@@ -304,8 +297,7 @@ class ProjectFilesWatcher private constructor(
         }
 
         /**
-         * Определяет, должно ли файловое событие вызывать
-         * перезагрузку игровых данных.
+         * Проверка события вынесена отдельно для unit-тестов.
          */
         internal fun shouldReloadFor(
             path: Path,
@@ -320,16 +312,13 @@ class ProjectFilesWatcher private constructor(
                 ?.lowercase()
                 ?: return false
 
-            val isSupportedRuntimeFile =
-                fileName.endsWith(".sfxs") ||
-                        fileName.endsWith(".json")
-
-            if (isSupportedRuntimeFile) {
+            if (RUNTIME_FILE_SUFFIXES.any(fileName::endsWith)) {
                 return kind == StandardWatchEventKinds.ENTRY_CREATE ||
                         kind == StandardWatchEventKinds.ENTRY_MODIFY ||
                         kind == StandardWatchEventKinds.ENTRY_DELETE
             }
 
+            // Создание или удаление каталога проекта/ресурса.
             val hasNoExtension = !fileName.contains('.')
 
             return hasNoExtension &&
