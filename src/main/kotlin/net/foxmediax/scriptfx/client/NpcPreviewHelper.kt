@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.client
 
 import net.foxmediax.scriptfx.npc.NpcDefinition
@@ -58,6 +59,8 @@ object NpcPreviewHelper {
     var angleY: Float = -0.2f
         private set
 
+    private var previewZoom: Float = 1.0f
+
     @Volatile
     var currentAnim: String = "idle"
         private set
@@ -84,6 +87,7 @@ object NpcPreviewHelper {
         if (definition?.id != def?.id) {
             angleX = 0.4f
             angleY = -0.2f
+            previewZoom = 1.0f
         }
 
         definition = def
@@ -131,6 +135,7 @@ object NpcPreviewHelper {
         loadError = null
         angleX = 0.4f
         angleY = -0.2f
+        previewZoom = 1.0f
         currentAnim = "idle"
         resetPreviewAnims()
     }
@@ -140,9 +145,17 @@ object NpcPreviewHelper {
         angleY = (angleY + dy * 0.01f).coerceIn(-1.0f, 1.0f)
     }
 
+    fun zoom(delta: Float) {
+        if (!delta.isFinite()) return
+
+        previewZoom = (previewZoom + delta * 0.15f)
+            .coerceIn(0.5f, 2.5f)
+    }
+
     fun resetCamera() {
         angleX = 0.4f
         angleY = -0.2f
+        previewZoom = 1.0f
     }
 
     fun playAnim(name: String) {
@@ -288,9 +301,9 @@ object NpcPreviewHelper {
         val sh = mc.window.guiScaledHeight
         if (width > sw * 0.55f || height > sh * 0.85f) return
 
-        val size = (minOf(width, height) * 0.38f)
+        val size = (minOf(width, height) * 0.38f * previewZoom)
             .toInt()
-            .coerceIn(32, 72)
+            .coerceIn(32, 128)
 
         val cx = (b.x0 + b.x1) / 2f
         val cy = (b.y0 + b.y1) / 2f + height * 0.05f
