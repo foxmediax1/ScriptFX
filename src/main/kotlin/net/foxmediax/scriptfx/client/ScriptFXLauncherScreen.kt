@@ -24,7 +24,8 @@ import java.nio.file.LinkOption
  * - выбор сценария;
  * - запуск и остановку сценариев;
  * - перезагрузку сценариев;
- * - открытие отдельной Studio.
+ * - открытие отдельной Studio;
+ * - синхронизацию выбранного проекта с сервером.
  */
 class ScriptFXLauncherScreen :
     Screen(Component.literal("ScriptFX Runtime")) {
@@ -44,6 +45,7 @@ class ScriptFXLauncherScreen :
     private var statusColor = COLOR_MUTED
 
     private var launchingStudio = false
+    private var syncingProject = false
 
     private lateinit var projectPreviousButton: Button
     private lateinit var projectNextButton: Button
@@ -55,6 +57,7 @@ class ScriptFXLauncherScreen :
     private lateinit var stopAllButton: Button
     private lateinit var reloadButton: Button
     private lateinit var openStudioButton: Button
+    private lateinit var syncButton: Button
 
     private val selectedProject: File?
         get() = projects.getOrNull(projectIndex)
@@ -73,7 +76,7 @@ class ScriptFXLauncherScreen :
         refreshLocalData()
 
         val panelWidth = minOf(520, (width - 24).coerceAtLeast(320))
-        val panelHeight = 246
+        val panelHeight = 280
 
         val panelX = (width - panelWidth) / 2
         val panelY = (height - panelHeight) / 2
@@ -164,11 +167,33 @@ class ScriptFXLauncherScreen :
                 .build()
         )
 
+        val bottomButtonY = panelY + 184
+        val bottomButtonGap = 8
+        val bottomButtonWidth = (panelWidth - 40 - bottomButtonGap) / 2
+
         openStudioButton = addRenderableWidget(
-            Button.builder(Component.literal("Открыть ScriptFX Studio")) { _ ->
+            Button.builder(Component.literal("Открыть Studio")) { _ ->
                 openStudio()
             }
-                .bounds(panelX + 20, panelY + 184, panelWidth - 40, 30)
+                .bounds(
+                    panelX + 20,
+                    bottomButtonY,
+                    bottomButtonWidth,
+                    30
+                )
+                .build()
+        )
+
+        syncButton = addRenderableWidget(
+            Button.builder(Component.literal("Синхронизировать")) { _ ->
+                syncSelectedProject()
+            }
+                .bounds(
+                    panelX + 20 + bottomButtonWidth + bottomButtonGap,
+                    bottomButtonY,
+                    bottomButtonWidth,
+                    30
+                )
                 .build()
         )
 
@@ -405,6 +430,82 @@ class ScriptFXLauncherScreen :
         )
     }
 
+    /**
+     * Отправляет выбранный локальный проект на подключённый сервер.
+     *
+     * Фактический результат приходит от ProjectSyncClient
+     * после получения серверного ACK.
+     */
+    private fun syncSelectedProject() {
+        if (syncingProject) return
+
+        val project = selectedProject
+
+        if (project == null) {
+            setError("Сначала выбери проект для синхронизации.")
+            return
+        }
+
+        val client = Minecraft.getInstance()
+        val player = client.player
+
+        if (player == null || client.connection == null) {
+            setError("Нет активного подключения к серверу.")
+            return
+        }
+
+        if (!player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)) {
+            setError("Для синхронизации нужны права оператора.")
+            return
+        }
+
+        syncingProject = true
+        status = "Подготовка проекта к синхронизации..."
+        statusColor = COLOR_MUTED
+        updateButtons()
+
+        val accepted = ProjectSyncClient.start(
+            projectRoot = project.toPath(),
+            projectId = project.name
+        ) { result ->
+            syncingProject = false
+
+            result.fold(
+                onSuccess = { syncResult ->
+                    status = "Синхронизация завершена: " +
+                            "${syncResult.filesTransferred} файлов, " +
+                            "${formatBytes(syncResult.bytesTransferred)}."
+                    statusColor = COLOR_SUCCESS
+                },
+                onFailure = { error ->
+                    status = error.message
+                        ?: "Не удалось синхронизировать проект."
+                    statusColor = COLOR_ERROR
+                }
+            )
+
+            updateButtons()
+        }
+
+        if (!accepted && syncingProject) {
+            syncingProject = false
+            updateButtons()
+        }
+    }
+
+    private fun formatBytes(value: Long): String {
+        val mb = value / (1024.0 * 1024.0)
+
+        return if (mb >= 1.0) {
+            "%.1f МБ".format(java.util.Locale.ROOT, mb)
+        } else {
+            "%.1f КБ".format(
+                java.util.Locale.ROOT,
+                value / 1024.0
+            )
+        }
+    }
+
     private fun sendServerCommand(
         command: String,
         successMessage: String
@@ -535,6 +636,7 @@ class ScriptFXLauncherScreen :
         reloadButton.active = true
 
         openStudioButton.active = !launchingStudio
+        syncButton.active = hasProjects && !syncingProject
 
         if (!hasProjects && status.isBlank()) {
             status = "Проектов пока нет. Studio может создать первый проект."
@@ -577,7 +679,7 @@ class ScriptFXLauncherScreen :
         partialTick: Float
     ) {
         val panelWidth = minOf(520, (width - 24).coerceAtLeast(320))
-        val panelHeight = 246
+        val panelHeight = 280
 
         val panelX = (width - panelWidth) / 2
         val panelY = (height - panelHeight) / 2
@@ -663,7 +765,7 @@ class ScriptFXLauncherScreen :
             font,
             Component.literal(status),
             panelX + 18,
-            panelY + 226,
+            panelY + 260,
             statusColor,
             false
         )
