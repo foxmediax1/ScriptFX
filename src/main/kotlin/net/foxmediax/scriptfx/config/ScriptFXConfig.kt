@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.config
 
 import com.google.gson.GsonBuilder
@@ -30,6 +31,13 @@ object ScriptFXConfig {
     var debugMode: Boolean = false
     var ffmpegPath: String? = null
     var videoVolume: Float = 1f
+
+    /**
+     * Абсолютный путь к отдельному приложению ScriptFX Studio.
+     *
+     * Если null, используется автоматическое обнаружение.
+     */
+    var studioExecutablePath: String? = null
 
     // Chat
     var chatScrim: Int = 0x99080810.toInt()
@@ -127,17 +135,25 @@ object ScriptFXConfig {
         var questBarBg: Int = 0x26000000,
         var questActive: Int = 0xFFB07A1E.toInt(),
         var questDone: Int = 0xFF2E7D4F.toInt(),
-        var questFailed: Int = 0xFFA23B3B.toInt()
+        var questFailed: Int = 0xFFA23B3B.toInt(),
+
+        var studioExecutablePath: String? = null
     )
 
     fun load() {
         if (!configPath.exists()) {
-            save(); applyAll(); return
+            save()
+            applyAll()
+            return
         }
+
         try {
             val data = gson.fromJson(configPath.readText(), Data::class.java) ?: run {
-                save(); applyAll(); return
+                save()
+                applyAll()
+                return
             }
+
             showHints = data.showHints
             theme = data.theme
             messageMode = MessageDisplayMode.fromId(data.messageMode)
@@ -151,6 +167,9 @@ object ScriptFXConfig {
             debugMode = data.debugMode
             ffmpegPath = data.ffmpegPath?.takeIf { it.isNotBlank() }
             videoVolume = data.videoVolume.coerceIn(0f, 1f)
+
+            studioExecutablePath = data.studioExecutablePath
+                ?.takeIf { it.isNotBlank() }
 
             chatScrim = data.chatScrim
             chatPanel = data.chatPanel
@@ -198,9 +217,11 @@ object ScriptFXConfig {
                     configPath.resolveSibling("scriptfx.json.broken"),
                     StandardCopyOption.REPLACE_EXISTING
                 )
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
             save()
         }
+
         applyAll()
     }
 
@@ -220,7 +241,8 @@ object ScriptFXConfig {
                     dialogCardWidthDp, dialogButtonsWidthDp, dialogBodyHeightDp,
                     questCover, questSpine, questPaperL, questPaperR, questInk, questInkMuted,
                     questLine, questTabIdle, questRowSel, questRowHover, questBarBg,
-                    questActive, questDone, questFailed
+                    questActive, questDone, questFailed,
+                    studioExecutablePath
                 )
             )
         )
@@ -282,15 +304,24 @@ object ScriptFXConfig {
             val m = opts.javaClass.methods.firstOrNull {
                 it.name == "getSoundSourceOption" && it.parameterCount == 1
             }
+
             if (m != null) {
                 m.isAccessible = true
                 val opt = m.invoke(opts, net.minecraft.sounds.SoundSource.MASTER)
-                val get = opt?.javaClass?.methods?.firstOrNull { it.name == "get" && it.parameterCount == 0 }
+                val get = opt?.javaClass?.methods?.firstOrNull {
+                    it.name == "get" && it.parameterCount == 0
+                }
                 ((get?.invoke(opt) as? Number)?.toDouble() ?: 1.0).toFloat()
-            } else 1f
+            } else {
+                1f
+            }
         } catch (_: Throwable) {
             1f
         }
-        return (videoVolume.coerceIn(0f, 1f) * master.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+
+        return (
+                videoVolume.coerceIn(0f, 1f) *
+                        master.coerceIn(0f, 1f)
+                ).coerceIn(0f, 1f)
     }
 }
