@@ -46,15 +46,42 @@ object StudioLaunchService {
     )
 
     /**
-     * Запускает отдельное приложение Studio.
+     * Запускает Studio с выбранным игровым проектом.
      *
-     * Все операции с файловой системой и запуск процесса
-     * выполняются в отдельном daemon-потоке.
-     *
-     * onComplete вызывается в клиентском потоке Minecraft.
+     * Studio получает одноразовый контекст Minecraft
+     * и открывает соответствующий проект.
      */
     fun launch(
         projectDirectory: File,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        launchAsync(
+            action = {
+                launchInternal(projectDirectory)
+            },
+            onComplete = onComplete
+        )
+    }
+
+    /**
+     * Запускает Studio без привязки к игровому проекту.
+     *
+     * Используется для первого запуска, когда игровых проектов
+     * ещё нет. Studio открывает собственную главную страницу.
+     */
+    fun launchStandalone(
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        launchAsync(
+            action = {
+                launchStandaloneInternal()
+            },
+            onComplete = onComplete
+        )
+    }
+
+    private fun launchAsync(
+        action: () -> Unit,
         onComplete: (Result<Unit>) -> Unit
     ) {
         if (!launching.compareAndSet(false, true)) {
@@ -72,9 +99,7 @@ object StudioLaunchService {
 
         val worker = Thread(
             {
-                val result = runCatching {
-                    launchInternal(projectDirectory)
-                }
+                val result = runCatching(action)
 
                 Minecraft.getInstance().execute {
                     launching.set(false)
@@ -121,7 +146,10 @@ object StudioLaunchService {
 
         val canonicalProjectsRoot = projectsPath.toFile().canonicalFile
 
-        val selectedPath = projectDirectory.toPath().toAbsolutePath().normalize()
+        val selectedPath = projectDirectory
+            .toPath()
+            .toAbsolutePath()
+            .normalize()
 
         if (Files.isSymbolicLink(selectedPath)) {
             throw IOException(
@@ -146,8 +174,6 @@ object StudioLaunchService {
         val projectId = canonicalProject.name
         validateProjectId(projectId)
 
-        val projectName = projectId
-
         val executable = resolveExecutable(gameRoot)
 
         val context = LaunchContext(
@@ -157,7 +183,7 @@ object StudioLaunchService {
             requestId = UUID.randomUUID().toString(),
             source = "minecraft",
             projectId = projectId,
-            projectName = projectName,
+            projectName = projectId,
             requestedWorkspace = REQUESTED_WORKSPACE,
             modVersion = loader.getModContainer(ScriptFX.MOD_ID)
                 .map { it.metadata.version.friendlyString }
@@ -186,31 +212,14 @@ object StudioLaunchService {
         )
 
         try {
-            val logsDirectory = scriptfxDirectory.resolve("logs")
-            ensureSafeDirectory(logsDirectory)
-
-            val logFile = logsDirectory.resolve("studio-launch.log")
-
-            if (Files.isSymbolicLink(logFile)) {
-                throw IOException(
-                    "Файл журнала запуска не может быть символической ссылкой."
-                )
-            }
-
-            val command = buildCommand(
+            startProcess(
                 executable = executable,
-                contextFile = contextFile.toFile()
-            )
-
-            val processBuilder = ProcessBuilder(*command.toTypedArray()).apply {
-                directory(gameRoot)
-                redirectErrorStream(true)
-                redirectOutput(
-                    ProcessBuilder.Redirect.appendTo(logFile.toFile())
+                gameRoot = gameRoot,
+                arguments = listOf(
+                    CONTEXT_ARGUMENT,
+                    contextFile.toAbsolutePath().toString()
                 )
-            }
-
-            processBuilder.start()
+            )
         } catch (error: Throwable) {
             runCatching {
                 Files.deleteIfExists(contextFile)
@@ -225,6 +234,55 @@ object StudioLaunchService {
                 error
             )
         }
+    }
+
+    private fun launchStandaloneInternal() {
+        val loader = FabricLoader.getInstance()
+        val gameRoot = loader.gameDir.toFile().canonicalFile
+        val executable = resolveExecutable(gameRoot)
+
+        startProcess(
+            executable = executable,
+            gameRoot = gameRoot,
+            arguments = emptyList()
+        )
+    }
+
+    private fun startProcess(
+        executable: File,
+        gameRoot: File,
+        arguments: List<String>
+    ) {
+        val loader = FabricLoader.getInstance()
+
+        val scriptfxDirectory = loader.configDir.resolve("scriptfx")
+        ensureSafeDirectory(scriptfxDirectory)
+
+        val logsDirectory = scriptfxDirectory.resolve("logs")
+        ensureSafeDirectory(logsDirectory)
+
+        val logFile = logsDirectory.resolve("studio-launch.log")
+
+        if (Files.isSymbolicLink(logFile)) {
+            throw IOException(
+                "Файл журнала запуска не может быть символической ссылкой."
+            )
+        }
+
+        val command = buildCommand(
+            executable = executable,
+            arguments = arguments
+        )
+
+        val processBuilder = ProcessBuilder(*command.toTypedArray()).apply {
+            directory(gameRoot)
+            redirectErrorStream(true)
+            redirectOutput(
+                ProcessBuilder.Redirect.appendTo(logFile.toFile())
+            )
+        }
+
+        processBuilder.start()
     }
 
     private fun resolveExecutable(
@@ -256,9 +314,9 @@ object StudioLaunchService {
         return executable?.let(::validateExecutable)
             ?: throw IOException(
                 "Не удалось найти отдельное приложение ScriptFX Studio.\n" +
-                        "Укажи путь к приложению в Настройки → Интеграция " +
-                        "с отдельной Studio или задай переменную среды " +
-                        "SCRIPTFX_STUDIO_EXECUTABLE."
+                        "Укажи абсолютный путь в config/scriptfx.json " +
+                        "в поле studioExecutablePath или задай переменную " +
+                        "среды SCRIPTFX_STUDIO_EXECUTABLE."
             )
     }
 
@@ -378,25 +436,21 @@ object StudioLaunchService {
 
     private fun buildCommand(
         executable: File,
-        contextFile: File
+        arguments: List<String>
     ): List<String> {
-        if (executable.extension.equals("jar", ignoreCase = true)) {
-            val javaExecutable = resolveJavaExecutable()
-
-            return listOf(
-                javaExecutable.absolutePath,
+        val prefix = if (
+            executable.extension.equals("jar", ignoreCase = true)
+        ) {
+            listOf(
+                resolveJavaExecutable().absolutePath,
                 "-jar",
-                executable.absolutePath,
-                CONTEXT_ARGUMENT,
-                contextFile.absolutePath
+                executable.absolutePath
             )
+        } else {
+            listOf(executable.absolutePath)
         }
 
-        return listOf(
-            executable.absolutePath,
-            CONTEXT_ARGUMENT,
-            contextFile.absolutePath
-        )
+        return prefix + arguments
     }
 
     private fun resolveJavaExecutable(): File {
@@ -418,7 +472,8 @@ object StudioLaunchService {
         return names
             .map { File(javaBin, it) }
             .firstOrNull {
-                it.isFile && it.canRead() &&
+                it.isFile &&
+                        it.canRead() &&
                         (windows || it.canExecute())
             }
             ?: throw IOException(
@@ -429,7 +484,8 @@ object StudioLaunchService {
     private fun ensureSafeDirectory(
         path: Path
     ) {
-        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
+        if (
+            Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
             Files.isSymbolicLink(path)
         ) {
             throw IOException(
