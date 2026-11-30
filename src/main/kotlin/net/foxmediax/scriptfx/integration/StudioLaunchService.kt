@@ -1,0 +1,473 @@
+
+package net.foxmediax.scriptfx.integration
+
+import com.google.gson.GsonBuilder
+import net.fabricmc.loader.api.FabricLoader
+import net.minecraft.client.Minecraft
+import net.foxmediax.scriptfx.ScriptFX
+import net.foxmediax.scriptfx.config.ScriptFXConfig
+import java.io.File
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+object StudioLaunchService {
+
+    private const val PROTOCOL_ID = "scriptfx-studio-launch"
+    private const val PROTOCOL_VERSION = 1
+    private const val CONTEXT_ARGUMENT = "--scriptfx-context"
+    private const val REQUESTED_WORKSPACE = "SCENARIOS"
+
+    private val launching = AtomicBoolean(false)
+
+    private val gson = GsonBuilder()
+        .disableHtmlEscaping()
+        .setPrettyPrinting()
+        .create()
+
+    private data class LaunchContext(
+        val minecraftRoot: String,
+        val protocol: String,
+        val protocolVersion: Int,
+        val requestId: String,
+        val source: String,
+        val projectId: String,
+        val projectName: String,
+        val requestedWorkspace: String,
+        val modVersion: String?,
+        val studioVersion: String?,
+        val gameVersion: String?,
+        val createdAtEpochMillis: Long
+    )
+
+    /**
+     * Запускает отдельное приложение Studio.
+     *
+     * Все операции с файловой системой и запуск процесса
+     * выполняются в отдельном daemon-потоке.
+     *
+     * onComplete вызывается в клиентском потоке Minecraft.
+     */
+    fun launch(
+        projectDirectory: File,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
+        if (!launching.compareAndSet(false, true)) {
+            Minecraft.getInstance().execute {
+                onComplete(
+                    Result.failure(
+                        IllegalStateException(
+                            "ScriptFX Studio уже запускается."
+                        )
+                    )
+                )
+            }
+            return
+        }
+
+        val worker = Thread(
+            {
+                val result = runCatching {
+                    launchInternal(projectDirectory)
+                }
+
+                Minecraft.getInstance().execute {
+                    launching.set(false)
+                    onComplete(result)
+                }
+            },
+            "ScriptFX-Studio-Launcher"
+        )
+
+        worker.isDaemon = true
+
+        try {
+            worker.start()
+        } catch (error: Throwable) {
+            launching.set(false)
+
+            Minecraft.getInstance().execute {
+                onComplete(Result.failure(error))
+            }
+        }
+    }
+
+    private fun launchInternal(
+        projectDirectory: File
+    ) {
+        val loader = FabricLoader.getInstance()
+        val gameRoot = loader.gameDir.toFile().canonicalFile
+
+        val projectsPath = loader.configDir
+            .resolve("scriptfx")
+            .resolve("projects")
+
+        if (Files.isSymbolicLink(projectsPath)) {
+            throw IOException(
+                "Папка игровых проектов не может быть символической ссылкой."
+            )
+        }
+
+        if (!Files.isDirectory(projectsPath, LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException(
+                "Папка игровых проектов не найдена:\n$projectsPath"
+            )
+        }
+
+        val canonicalProjectsRoot = projectsPath.toFile().canonicalFile
+
+        val selectedPath = projectDirectory.toPath().toAbsolutePath().normalize()
+
+        if (Files.isSymbolicLink(selectedPath)) {
+            throw IOException(
+                "Игровой проект не может быть символической ссылкой."
+            )
+        }
+
+        if (!Files.isDirectory(selectedPath, LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException(
+                "Выбранная папка проекта недоступна:\n$selectedPath"
+            )
+        }
+
+        val canonicalProject = selectedPath.toFile().canonicalFile
+
+        if (canonicalProject.parentFile != canonicalProjectsRoot) {
+            throw IOException(
+                "Выбранный проект находится за пределами папки projects."
+            )
+        }
+
+        val projectId = canonicalProject.name
+        validateProjectId(projectId)
+
+        val projectName = projectId
+
+        val executable = resolveExecutable(gameRoot)
+
+        val context = LaunchContext(
+            minecraftRoot = gameRoot.absolutePath,
+            protocol = PROTOCOL_ID,
+            protocolVersion = PROTOCOL_VERSION,
+            requestId = UUID.randomUUID().toString(),
+            source = "minecraft",
+            projectId = projectId,
+            projectName = projectName,
+            requestedWorkspace = REQUESTED_WORKSPACE,
+            modVersion = loader.getModContainer(ScriptFX.MOD_ID)
+                .map { it.metadata.version.friendlyString }
+                .orElse(null),
+            studioVersion = null,
+            gameVersion = null,
+            createdAtEpochMillis = System.currentTimeMillis()
+        )
+
+        val scriptfxDirectory = loader.configDir.resolve("scriptfx")
+        ensureSafeDirectory(scriptfxDirectory)
+
+        val contextDirectory = scriptfxDirectory.resolve("launch-contexts")
+        ensureSafeDirectory(contextDirectory)
+
+        val contextFile = contextDirectory.resolve(
+            "context-${context.requestId}.json"
+        )
+
+        Files.writeString(
+            contextFile,
+            gson.toJson(context),
+            StandardCharsets.UTF_8,
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE
+        )
+
+        try {
+            val logsDirectory = scriptfxDirectory.resolve("logs")
+            ensureSafeDirectory(logsDirectory)
+
+            val logFile = logsDirectory.resolve("studio-launch.log")
+
+            if (Files.isSymbolicLink(logFile)) {
+                throw IOException(
+                    "Файл журнала запуска не может быть символической ссылкой."
+                )
+            }
+
+            val command = buildCommand(
+                executable = executable,
+                contextFile = contextFile.toFile()
+            )
+
+            val processBuilder = ProcessBuilder(*command.toTypedArray()).apply {
+                directory(gameRoot)
+                redirectErrorStream(true)
+                redirectOutput(
+                    ProcessBuilder.Redirect.appendTo(logFile.toFile())
+                )
+            }
+
+            processBuilder.start()
+        } catch (error: Throwable) {
+            runCatching {
+                Files.deleteIfExists(contextFile)
+            }
+
+            if (error is IOException) {
+                throw error
+            }
+
+            throw IOException(
+                "Не удалось запустить ScriptFX Studio.",
+                error
+            )
+        }
+    }
+
+    private fun resolveExecutable(
+        gameRoot: File
+    ): File {
+        val configuredPath = ScriptFXConfig.studioExecutablePath
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+        if (configuredPath != null) {
+            return validateExecutable(File(configuredPath))
+        }
+
+        val environmentPath = System.getenv("SCRIPTFX_STUDIO_EXECUTABLE")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+        if (environmentPath != null) {
+            return validateExecutable(File(environmentPath))
+        }
+
+        val executable = candidateExecutables(gameRoot)
+            .firstOrNull { candidate ->
+                runCatching {
+                    validateExecutable(candidate)
+                }.isSuccess
+            }
+
+        return executable?.let(::validateExecutable)
+            ?: throw IOException(
+                "Не удалось найти отдельное приложение ScriptFX Studio.\n" +
+                        "Укажи путь к приложению в Настройки → Интеграция " +
+                        "с отдельной Studio или задай переменную среды " +
+                        "SCRIPTFX_STUDIO_EXECUTABLE."
+            )
+    }
+
+    private fun candidateExecutables(
+        gameRoot: File
+    ): List<File> {
+        val os = System.getProperty("os.name", "").lowercase()
+        val home = System.getProperty("user.home")?.let(::File)
+
+        val windows = os.contains("win")
+        val mac = os.contains("mac") || os.contains("darwin")
+
+        val localAppData = System.getenv("LOCALAPPDATA")?.let(::File)
+        val programFiles = System.getenv("ProgramFiles")?.let(::File)
+        val programFilesX86 = System.getenv("ProgramFiles(x86)")?.let(::File)
+
+        return buildList {
+            if (windows) {
+                add(File(gameRoot, "ScriptFX Studio/ScriptFX Studio.exe"))
+                add(File(gameRoot, "tools/ScriptFX Studio/ScriptFX Studio.exe"))
+
+                localAppData?.let {
+                    add(File(it, "Programs/ScriptFX Studio/ScriptFX Studio.exe"))
+                    add(File(it, "ScriptFX Studio/ScriptFX Studio.exe"))
+                }
+
+                programFiles?.let {
+                    add(File(it, "ScriptFX Studio/ScriptFX Studio.exe"))
+                }
+
+                programFilesX86?.let {
+                    add(File(it, "ScriptFX Studio/ScriptFX Studio.exe"))
+                }
+            } else if (mac) {
+                add(
+                    File(
+                        "/Applications/ScriptFX Studio.app/Contents/MacOS/ScriptFX Studio"
+                    )
+                )
+
+                home?.let {
+                    add(
+                        File(
+                            it,
+                            "Applications/ScriptFX Studio.app/Contents/MacOS/ScriptFX Studio"
+                        )
+                    )
+                }
+            } else {
+                add(File("/usr/bin/scriptfx-studio"))
+                add(File("/usr/local/bin/scriptfx-studio"))
+
+                home?.let {
+                    add(File(it, ".local/bin/scriptfx-studio"))
+                    add(File(it, "Applications/ScriptFX Studio.AppImage"))
+                }
+            }
+        }
+    }
+
+    private fun validateExecutable(
+        candidate: File
+    ): File {
+        if (!candidate.isAbsolute) {
+            throw IOException(
+                "Путь к ScriptFX Studio должен быть абсолютным:\n" +
+                        candidate.path
+            )
+        }
+
+        val path = candidate.toPath().normalize()
+
+        if (Files.isSymbolicLink(path)) {
+            throw IOException(
+                "Исполняемый файл Studio не может быть символической ссылкой."
+            )
+        }
+
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException(
+                "Исполняемый файл ScriptFX Studio не найден:\n" +
+                        candidate.absolutePath
+            )
+        }
+
+        if (!Files.isReadable(path)) {
+            throw IOException(
+                "Нет доступа на чтение исполняемого файла Studio:\n" +
+                        candidate.absolutePath
+            )
+        }
+
+        val extension = candidate.extension.lowercase()
+        val windows = System.getProperty("os.name", "")
+            .lowercase()
+            .contains("win")
+
+        if (extension == "jar") {
+            return candidate.canonicalFile
+        }
+
+        if (windows && extension != "exe") {
+            throw IOException(
+                "В Windows поддерживаются исполняемые файлы .exe и приложения .jar."
+            )
+        }
+
+        if (!windows && !Files.isExecutable(path)) {
+            throw IOException(
+                "Файл Studio не имеет права на выполнение:\n" +
+                        candidate.absolutePath
+            )
+        }
+
+        return candidate.canonicalFile
+    }
+
+    private fun buildCommand(
+        executable: File,
+        contextFile: File
+    ): List<String> {
+        if (executable.extension.equals("jar", ignoreCase = true)) {
+            val javaExecutable = resolveJavaExecutable()
+
+            return listOf(
+                javaExecutable.absolutePath,
+                "-jar",
+                executable.absolutePath,
+                CONTEXT_ARGUMENT,
+                contextFile.absolutePath
+            )
+        }
+
+        return listOf(
+            executable.absolutePath,
+            CONTEXT_ARGUMENT,
+            contextFile.absolutePath
+        )
+    }
+
+    private fun resolveJavaExecutable(): File {
+        val javaBin = File(
+            System.getProperty("java.home"),
+            "bin"
+        )
+
+        val windows = System.getProperty("os.name", "")
+            .lowercase()
+            .contains("win")
+
+        val names = if (windows) {
+            listOf("javaw.exe", "java.exe")
+        } else {
+            listOf("java")
+        }
+
+        return names
+            .map { File(javaBin, it) }
+            .firstOrNull {
+                it.isFile && it.canRead() &&
+                        (windows || it.canExecute())
+            }
+            ?: throw IOException(
+                "Не удалось найти Java для запуска ScriptFX Studio из JAR."
+            )
+    }
+
+    private fun ensureSafeDirectory(
+        path: Path
+    ) {
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
+            Files.isSymbolicLink(path)
+        ) {
+            throw IOException(
+                "Папка не может быть символической ссылкой:\n$path"
+            )
+        }
+
+        Files.createDirectories(path)
+
+        if (
+            Files.isSymbolicLink(path) ||
+            !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw IOException(
+                "Не удалось безопасно подготовить папку:\n$path"
+            )
+        }
+    }
+
+    private fun validateProjectId(
+        projectId: String
+    ) {
+        if (
+            projectId.isBlank() ||
+            projectId.length > 128 ||
+            projectId != projectId.trim() ||
+            projectId == "." ||
+            projectId == ".." ||
+            projectId.any {
+                it == '/' ||
+                        it == '\\' ||
+                        it == ':' ||
+                        it.isISOControl()
+            }
+        ) {
+            throw IOException(
+                "Некорректный идентификатор проекта: $projectId"
+            )
+        }
+    }
+}
