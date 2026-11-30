@@ -1,11 +1,11 @@
 
 package net.foxmediax.scriptfx.server
 
+import java.nio.file.Path
+import java.nio.file.StandardWatchEventKinds
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import java.nio.file.Path
-import java.nio.file.StandardWatchEventKinds
 
 class ProjectFilesWatcherTest {
 
@@ -40,10 +40,77 @@ class ProjectFilesWatcherTest {
     }
 
     @Test
-    fun `runtime definition json modification triggers reload`() {
+    fun `npc definition modification triggers reload`() {
         assertTrue(
             ProjectFilesWatcher.shouldReloadFor(
-                Path.of("projects", "demo", "npcs", "merchant.json"),
+                Path.of("projects", "demo", "npc", "merchant", "merchant.fxnpc"),
+                StandardWatchEventKinds.ENTRY_MODIFY
+            )
+        )
+    }
+
+    @Test
+    fun `quest definition modification triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                Path.of("projects", "demo", "quests", "main.fxquest"),
+                StandardWatchEventKinds.ENTRY_MODIFY
+            )
+        )
+    }
+
+    @Test
+    fun `node graph modification triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                Path.of("projects", "demo", "graphs", "intro.fxgraph"),
+                StandardWatchEventKinds.ENTRY_MODIFY
+            )
+        )
+    }
+
+    @Test
+    fun `particle and hud json modification triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                Path.of("projects", "demo", "particles", "magic.particle.json"),
+                StandardWatchEventKinds.ENTRY_MODIFY
+            )
+        )
+
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                Path.of("projects", "demo", "hud", "dialog.json"),
+                StandardWatchEventKinds.ENTRY_MODIFY
+            )
+        )
+    }
+
+    @Test
+    fun `trigger json creation triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                Path.of("projects", "demo", "triggers", "spawn.json"),
+                StandardWatchEventKinds.ENTRY_CREATE
+            )
+        )
+    }
+
+    @Test
+    fun `audio file modification triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                Path.of("projects", "demo", "audio", "theme.ogg"),
+                StandardWatchEventKinds.ENTRY_MODIFY
+            )
+        )
+    }
+
+    @Test
+    fun `video file modification triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                Path.of("projects", "demo", "video", "intro.mp4"),
                 StandardWatchEventKinds.ENTRY_MODIFY
             )
         )
