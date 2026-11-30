@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.server
 
 import com.mojang.brigadier.arguments.StringArgumentType
@@ -11,6 +12,8 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.UseItemCallback
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking
+import net.fabricmc.loader.api.FabricLoader
+import net.foxmediax.scriptfx.core.states.StatesManager
 import net.foxmediax.scriptfx.network.CutsceneInterruptPayload
 import net.foxmediax.scriptfx.network.MediaEndPayload
 import net.foxmediax.scriptfx.network.NpcDialogChoicePayload
@@ -25,6 +28,7 @@ import net.foxmediax.scriptfx.scriptengine.CameraCommands
 import net.foxmediax.scriptfx.scriptengine.CutsceneManager
 import net.foxmediax.scriptfx.scriptengine.MediaCommands
 import net.foxmediax.scriptfx.scriptengine.ScriptContext
+import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
 import net.foxmediax.scriptfx.scriptengine.ScriptManager
 import net.foxmediax.scriptfx.scriptengine.TriggerManager
 import net.minecraft.commands.CommandSourceStack
@@ -36,26 +40,79 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.permissions.Permissions
 import net.minecraft.world.InteractionResult
-import net.foxmediax.scriptfx.core.states.StatesManager
 
 object ScriptFXServer : ModInitializer {
 
     private var tickCounter = 0L
     private var cachedServer: MinecraftServer? = null
 
+    private var projectFilesWatcher: ProjectFilesWatcher? = null
+
     override fun onInitialize() {
         registerCommands()
 
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
             cachedServer = server
+
             StatesManager.init()
             StatesManager.load()
+
+            // Первоначальная загрузка игровых проектов.
             ScriptManager.reload()
+
+            // Если предыдущий наблюдатель остался после нестандартного
+            // перезапуска сервера, завершаем его перед созданием нового.
+            projectFilesWatcher?.close()
+            projectFilesWatcher = null
+
+            val projectsRoot = FabricLoader.getInstance()
+                .configDir
+                .resolve("scriptfx")
+                .resolve("projects")
+
+            projectFilesWatcher = runCatching {
+                ProjectFilesWatcher.start(projectsRoot) {
+                    // WatchService работает в daemon-потоке.
+                    // Изменения игровых реестров выполняются только
+                    // через очередь главного потока сервера.
+                    server.execute {
+                        if (cachedServer !== server) {
+                            return@execute
+                        }
+
+                        ScriptFXLog.info(
+                            "Обнаружены изменения экспортированных проектов. " +
+                                    "Обновляю сценарии и игровые данные."
+                        )
+
+                        runCatching {
+                            ScriptManager.reload()
+                        }.onFailure { error ->
+                            ScriptFXLog.error(
+                                "Не удалось автоматически обновить проекты ScriptFX.",
+                                error
+                            )
+                        }
+                    }
+                }.also {
+                    ScriptFXLog.info(
+                        "Автоматическое отслеживание проектов включено: " +
+                                projectsRoot.toAbsolutePath()
+                    )
+                }
+            }.onFailure { error ->
+                ScriptFXLog.error(
+                    "Не удалось включить автоматическое отслеживание проектов. " +
+                            "Останется доступна ручная команда /scriptfx reload.",
+                    error
+                )
+            }.getOrNull()
         }
 
         ServerTickEvents.END_SERVER_TICK.register { server ->
             cachedServer = server
             tickCounter++
+
             ScriptManager.tickAll(tickCounter)
             TriggerManager.onServerTick(server)
             CutsceneManager.tick(server)
@@ -76,6 +133,7 @@ object ScriptFXServer : ModInitializer {
 
         ServerLivingEntityEvents.AFTER_DEATH.register { entity, _ ->
             val server = cachedServer ?: return@register
+
             if (entity is ServerPlayer) {
                 CutsceneManager.abort(entity)
                 TriggerManager.onPlayerDeath(server, entity)
@@ -92,33 +150,62 @@ object ScriptFXServer : ModInitializer {
                 val server = player.level().server
                 val stack = player.getItemInHand(hand)
                 val itemId = BuiltInRegistries.ITEM.getKey(stack.item).toString()
-                TriggerManager.onPlayerClick(server, player, itemId)
+
+                TriggerManager.onPlayerClick(
+                    server,
+                    player,
+                    itemId
+                )
             }
+
             InteractionResult.PASS
         }
 
-        ServerPlayNetworking.registerGlobalReceiver(CutsceneInterruptPayload.TYPE) { _, context ->
+        ServerPlayNetworking.registerGlobalReceiver(
+            CutsceneInterruptPayload.TYPE
+        ) { _, context ->
             CutsceneManager.onInterrupt(context.player())
         }
 
+        ServerPlayNetworking.registerGlobalReceiver(
+            NpcInteractKeyPayload.TYPE
+        ) { payload, context ->
+            NpcInteractWait.notifyKey(
+                context.player().uuid,
+                payload.key
+            )
+        }
+
+        ServerPlayNetworking.registerGlobalReceiver(
+            NpcDialogChoicePayload.TYPE
+        ) { payload, context ->
+            NpcDialogWait.notifyChoice(
+                context.player().uuid,
+                payload.button
+            )
+        }
+
+        ServerPlayNetworking.registerGlobalReceiver(
+            MediaEndPayload.TYPE
+        ) { payload, context ->
+            MediaCommands.onVideoEnded(
+                context.player(),
+                payload.videoId
+            )
+        }
+
         ServerLifecycleEvents.SERVER_STOPPING.register { server ->
+            // Сначала прекращаем приём файловых событий.
+            projectFilesWatcher?.close()
+            projectFilesWatcher = null
+
             CutsceneManager.endAll(server)
             MediaCommands.onServerStopping()
             StatesManager.save()
-        }
 
-        ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, _, _ ->
-            !(entity is ServerPlayer && CutsceneManager.isInCutscene(entity))
-        }
-
-        ServerPlayNetworking.registerGlobalReceiver(NpcInteractKeyPayload.TYPE) { payload, ctx ->
-            NpcInteractWait.notifyKey(ctx.player().uuid, payload.key)
-        }
-        ServerPlayNetworking.registerGlobalReceiver(NpcDialogChoicePayload.TYPE) { payload, ctx ->
-            NpcDialogWait.notifyChoice(ctx.player().uuid, payload.button)
-        }
-        ServerPlayNetworking.registerGlobalReceiver(MediaEndPayload.TYPE) { payload, context ->
-            MediaCommands.onVideoEnded(context.player(), payload.videoId)
+            if (cachedServer === server) {
+                cachedServer = null
+            }
         }
     }
 
@@ -126,45 +213,72 @@ object ScriptFXServer : ModInitializer {
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             dispatcher.register(
                 Commands.literal("scriptfx")
-                    .requires { it.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) }
+                    .requires {
+                        it.permissions().hasPermission(
+                            Permissions.COMMANDS_GAMEMASTER
+                        )
+                    }
                     .then(
                         Commands.literal("start_script")
                             .then(
-                                Commands.argument("name", StringArgumentType.string())
+                                Commands.argument(
+                                    "name",
+                                    StringArgumentType.string()
+                                )
                                     .executes { ctx ->
-                                        startScript(ctx.source, StringArgumentType.getString(ctx, "name"))
+                                        startScript(
+                                            ctx.source,
+                                            StringArgumentType.getString(ctx, "name")
+                                        )
                                     }
                             )
                     )
                     .then(
                         Commands.literal("stop_script")
                             .then(
-                                Commands.argument("name", StringArgumentType.string())
+                                Commands.argument(
+                                    "name",
+                                    StringArgumentType.string()
+                                )
                                     .executes { ctx ->
-                                        stopScript(ctx.source, StringArgumentType.getString(ctx, "name"))
+                                        stopScript(
+                                            ctx.source,
+                                            StringArgumentType.getString(ctx, "name")
+                                        )
                                     }
                             )
                     )
                     .then(
                         Commands.literal("stop_all_scripts")
-                            .executes { ctx -> stopAllScripts(ctx.source) }
+                            .executes { ctx ->
+                                stopAllScripts(ctx.source)
+                            }
                     )
                     .then(
                         Commands.literal("camera_reset")
-                            .executes { ctx -> cameraReset(ctx.source) }
+                            .executes { ctx ->
+                                cameraReset(ctx.source)
+                            }
                     )
                     .then(
                         Commands.literal("reload")
                             .executes { ctx ->
                                 val server = ctx.source.server
+
                                 ScriptManager.stopAllScripts()
                                 CameraCommands.reset(server)
                                 CutsceneManager.endAll(server)
                                 ScriptManager.reload()
+
                                 ctx.source.sendSuccess(
-                                    { Component.literal("Скрипты ScriptFX перезагружены") },
+                                    {
+                                        Component.literal(
+                                            "Скрипты ScriptFX перезагружены"
+                                        )
+                                    },
                                     true
                                 )
+
                                 1
                             }
                     )
@@ -177,7 +291,10 @@ object ScriptFXServer : ModInitializer {
                     .then(
                         Commands.literal("stop_killnpc")
                             .then(
-                                Commands.argument("id", StringArgumentType.string())
+                                Commands.argument(
+                                    "id",
+                                    StringArgumentType.string()
+                                )
                                     .executes { ctx: CommandContext<CommandSourceStack> ->
                                         killOneNpc(ctx)
                                     }
@@ -189,40 +306,79 @@ object ScriptFXServer : ModInitializer {
 
     private fun cameraReset(source: CommandSourceStack): Int {
         CameraCommands.reset(source.server)
-        source.sendSuccess({ Component.literal("Эффекты камеры сброшены") }, true)
+
+        source.sendSuccess(
+            { Component.literal("Эффекты камеры сброшены") },
+            true
+        )
+
         return 1
     }
 
-    private fun stopScript(source: CommandSourceStack, rawName: String): Int {
+    private fun stopScript(
+        source: CommandSourceStack,
+        rawName: String
+    ): Int {
         val name = rawName.trim().removeSuffix(".sfxs")
         val stopped = ScriptManager.stopScript(name)
+
         when {
-            stopped > 0 ->
-                source.sendSuccess(
-                    { Component.literal("Скрипт '$name' аварийно завершён (экземпляров: $stopped)") },
-                    true
+            stopped > 0 -> source.sendSuccess(
+                {
+                    Component.literal(
+                        "Скрипт '$name' аварийно завершён " +
+                                "(экземпляров: $stopped)"
+                    )
+                },
+                true
+            )
+
+            ScriptManager.loadedScript(name) != null -> source.sendFailure(
+                Component.literal(
+                    "Скрипт '$name' сейчас не запущен"
                 )
-            ScriptManager.loadedScript(name) != null ->
-                source.sendFailure(Component.literal("Скрипт '$name' сейчас не запущен"))
-            else ->
-                source.sendFailure(Component.literal("Скрипт '$name' не найден"))
+            )
+
+            else -> source.sendFailure(
+                Component.literal(
+                    "Скрипт '$name' не найден"
+                )
+            )
         }
+
         return stopped
     }
 
-    private fun startScript(source: CommandSourceStack, rawName: String): Int {
+    private fun startScript(
+        source: CommandSourceStack,
+        rawName: String
+    ): Int {
         val name = rawName.trim().removeSuffix(".sfxs")
+
         if (ScriptManager.loadedScript(name) == null) {
-            source.sendFailure(Component.literal("Скрипт '$name' не найден"))
+            source.sendFailure(
+                Component.literal("Скрипт '$name' не найден")
+            )
             return 0
         }
-        val context = ScriptContext(source.server, source.player)
+
+        val context = ScriptContext(
+            source.server,
+            source.player
+        )
+
         return if (ScriptManager.startScript(name, context)) {
-            source.sendSuccess({ Component.literal("Скрипт '$name' запущен") }, true)
+            source.sendSuccess(
+                { Component.literal("Скрипт '$name' запущен") },
+                true
+            )
             1
         } else {
             source.sendFailure(
-                Component.literal("Скрипт '$name' не запущен: достигнут лимит одновременных скриптов")
+                Component.literal(
+                    "Скрипт '$name' не запущен: " +
+                            "достигнут лимит одновременных скриптов"
+                )
             )
             0
         }
@@ -231,33 +387,57 @@ object ScriptFXServer : ModInitializer {
     private fun stopAllScripts(source: CommandSourceStack): Int {
         CameraCommands.reset(source.server)
         CutsceneManager.endAll(source.server)
+
         val stopped = ScriptManager.stopAllScripts()
+
         if (stopped > 0) {
-            source.sendSuccess({ Component.literal("Аварийно завершено скриптов: $stopped") }, true)
+            source.sendSuccess(
+                {
+                    Component.literal(
+                        "Аварийно завершено скриптов: $stopped"
+                    )
+                },
+                true
+            )
         } else {
-            source.sendFailure(Component.literal("Сейчас нет запущенных скриптов"))
+            source.sendFailure(
+                Component.literal("Сейчас нет запущенных скриптов")
+            )
         }
+
         return stopped
     }
 
     private fun killAllNpcs(source: CommandSourceStack): Int {
-        val n = NpcManager.despawnAll(source.server)
-        return if (n > 0) {
-            source.sendSuccess({ Component.literal("Удалено NPC: $n") }, true)
-            n
+        val count = NpcManager.despawnAll(source.server)
+
+        return if (count > 0) {
+            source.sendSuccess(
+                { Component.literal("Удалено NPC: $count") },
+                true
+            )
+            count
         } else {
-            source.sendFailure(Component.literal("В мире нет ScriptFX NPC"))
+            source.sendFailure(
+                Component.literal("В мире нет ScriptFX NPC")
+            )
             0
         }
     }
 
-    private fun killOneNpc(ctx: CommandContext<CommandSourceStack>): Int {
+    private fun killOneNpc(
+        ctx: CommandContext<CommandSourceStack>
+    ): Int {
         val source = ctx.source
+
         val id = StringArgumentType.getString(ctx, "id")
             .trim()
             .removeSurrounding("\"")
+
         if (id.isEmpty()) {
-            source.sendFailure(Component.literal("Укажи id NPC"))
+            source.sendFailure(
+                Component.literal("Укажи id NPC")
+            )
             return 0
         }
 
@@ -266,29 +446,44 @@ object ScriptFXServer : ModInitializer {
 
         if (NpcRuntime.isSpawned(id)) {
             for (level in server.allLevels) {
-                if (level is ServerLevel && NpcManager.despawn(level, id)) {
+                if (
+                    level is ServerLevel &&
+                    NpcManager.despawn(level, id)
+                ) {
                     removed = true
                     break
                 }
             }
+
             NpcRuntime.remove(id)
         }
 
         for (level in server.allLevels) {
             if (level !is ServerLevel) continue
-            val list = level.getAllEntities()
+
+            val entities = level.getAllEntities()
                 .filterIsInstance<ScriptNpcEntity>()
                 .filter { it.npcId == id }
-            list.forEach { it.discard() }
-            if (list.isNotEmpty()) removed = true
+
+            entities.forEach { it.discard() }
+
+            if (entities.isNotEmpty()) {
+                removed = true
+            }
         }
+
         NpcRuntime.remove(id)
 
         return if (removed) {
-            source.sendSuccess({ Component.literal("NPC '$id' удалён") }, true)
+            source.sendSuccess(
+                { Component.literal("NPC '$id' удалён") },
+                true
+            )
             1
         } else {
-            source.sendFailure(Component.literal("NPC '$id' не найден в мире"))
+            source.sendFailure(
+                Component.literal("NPC '$id' не найден в мире")
+            )
             0
         }
     }
