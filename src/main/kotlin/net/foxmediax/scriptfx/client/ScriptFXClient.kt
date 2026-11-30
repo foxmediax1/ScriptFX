@@ -35,6 +35,7 @@ import net.foxmediax.scriptfx.particles.ParticleRegistry
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.server.permissions.Permissions
+import net.foxmediax.scriptfx.client.ProjectSyncClient
 
 object ScriptFXClient : ClientModInitializer {
 
@@ -45,6 +46,8 @@ object ScriptFXClient : ClientModInitializer {
     override fun onInitializeClient() {
         ScriptFXKeybinds
         ScriptFXConfig.load()
+
+        ProjectSyncClient.install()
 
         ParticleRegistry.reload()
         ParticleWorldRenderer.init()
