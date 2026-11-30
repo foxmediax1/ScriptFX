@@ -303,7 +303,7 @@ class NpcPage : StudioPage {
             displayName = displayField.value.trim().ifEmpty { d.id },
             model = modelField.value.trim().ifEmpty { d.model },
             defaultAnim = animField.value.trim().ifEmpty { d.defaultAnim },
-            onInteractScript = interactField.value
+            onInteractScript = interactField.value,
             behaviorJson = NpcBehGraphCodec.toJson(behCanvas.graph)
         )
         if (!NpcRegistry.save(project, updated)) {
