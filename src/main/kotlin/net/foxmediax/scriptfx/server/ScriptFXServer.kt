@@ -57,11 +57,8 @@ object ScriptFXServer : ModInitializer {
             StatesManager.init()
             StatesManager.load()
 
-            // Первоначальная загрузка игровых проектов.
-            ScriptManager.reload()
+            reloadRuntimeProjectData(server)
 
-            // Если предыдущий наблюдатель остался после нестандартного
-            // перезапуска сервера, завершаем его перед созданием нового.
             projectFilesWatcher?.close()
             projectFilesWatcher = null
 
@@ -72,9 +69,8 @@ object ScriptFXServer : ModInitializer {
 
             projectFilesWatcher = runCatching {
                 ProjectFilesWatcher.start(projectsRoot) {
-                    // WatchService работает в daemon-потоке.
-                    // Изменения игровых реестров выполняются только
-                    // через очередь главного потока сервера.
+                    // WatchService работает в отдельном daemon-потоке.
+                    // Реестры обновляем только в главном потоке сервера.
                     server.execute {
                         if (cachedServer !== server) {
                             return@execute
@@ -86,7 +82,7 @@ object ScriptFXServer : ModInitializer {
                         )
 
                         runCatching {
-                            ScriptManager.reload()
+                            reloadRuntimeProjectData(server)
                         }.onFailure { error ->
                             ScriptFXLog.error(
                                 "Не удалось автоматически обновить проекты ScriptFX.",
@@ -195,7 +191,6 @@ object ScriptFXServer : ModInitializer {
         }
 
         ServerLifecycleEvents.SERVER_STOPPING.register { server ->
-            // Сначала прекращаем приём файловых событий.
             projectFilesWatcher?.close()
             projectFilesWatcher = null
 
@@ -207,6 +202,22 @@ object ScriptFXServer : ModInitializer {
                 cachedServer = null
             }
         }
+    }
+
+    /**
+     * Единая точка перезагрузки всех игровых данных проекта.
+     *
+     * ScriptManager обновляет сценарии и реестры NPC, квестов,
+     * триггеров, графов, частиц, HUD и медиа.
+     *
+     * QuestManager дополнительно отправляет актуальные определения
+     * уже подключённым игрокам.
+     */
+    private fun reloadRuntimeProjectData(
+        server: MinecraftServer
+    ) {
+        ScriptManager.reload()
+        QuestManager.resyncAll(server)
     }
 
     private fun registerCommands() {
@@ -268,12 +279,12 @@ object ScriptFXServer : ModInitializer {
                                 ScriptManager.stopAllScripts()
                                 CameraCommands.reset(server)
                                 CutsceneManager.endAll(server)
-                                ScriptManager.reload()
+                                reloadRuntimeProjectData(server)
 
                                 ctx.source.sendSuccess(
                                     {
                                         Component.literal(
-                                            "Скрипты ScriptFX перезагружены"
+                                            "Скрипты и игровые данные ScriptFX перезагружены"
                                         )
                                     },
                                     true
