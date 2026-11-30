@@ -51,6 +51,8 @@ object ScriptFXServer : ModInitializer {
     override fun onInitialize() {
         registerCommands()
 
+        ProjectSyncServer.install()
+
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
             cachedServer = server
 
