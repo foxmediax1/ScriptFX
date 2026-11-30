@@ -12,6 +12,11 @@ repositories {
 	mavenCentral()
 	maven { url = "https://maven.fabricmc.net/" }
 
+	// Локальные JAR как модульные зависимости Gradle
+	flatDir {
+		dirs 'libs'
+	}
+
 	// GeckoLib
 	maven {
 		name = 'GeckoLib'
@@ -76,9 +81,9 @@ dependencies {
 	implementation "curse.maven:aaa-particles-979809:8402887"
 	include "curse.maven:aaa-particles-979809:8402887"
 
-	// AAA Particles: World — локальный JAR из libs
-	implementation files("libs/aaa_particles_world-fabric-26.1.2-2.0.0.jar")
-	include files("libs/aaa_particles_world-fabric-26.1.2-2.0.0.jar")
+	// AAA Particles: World — локальный Fabric-мод из libs
+	implementation "local:aaa_particles_world-fabric-26.1.2:2.0.0"
+	include "local:aaa_particles_world-fabric-26.1.2:2.0.0"
 
 	// Fabric Language Kotlin
 	implementation "net.fabricmc:fabric-language-kotlin:${project.kotlin_loader_version}"
