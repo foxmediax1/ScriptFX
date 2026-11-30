@@ -1,10 +1,7 @@
-
 package net.foxmediax.scriptfx
 
-import net.fabricmc.api.EnvType
 import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry
-import net.fabricmc.loader.api.FabricLoader
 import net.foxmediax.scriptfx.config.ScriptFXConfig
 import net.foxmediax.scriptfx.network.CameraPayload
 import net.foxmediax.scriptfx.network.CutsceneInterruptPayload
@@ -26,7 +23,6 @@ import net.foxmediax.scriptfx.network.QuestToastPayload
 import net.foxmediax.scriptfx.network.ScriptMessagePayload
 import net.foxmediax.scriptfx.network.VfxPayload
 import net.foxmediax.scriptfx.npc.NpcEntities
-import net.foxmediax.scriptfx.server.ProjectSyncServer
 import org.slf4j.LoggerFactory
 
 object ScriptFX : ModInitializer {
@@ -141,15 +137,6 @@ object ScriptFX : ModInitializer {
 			ProjectSyncCommitPayload.TYPE,
 			ProjectSyncCommitPayload.CODEC
 		)
-
-		// Обработчик загрузки устанавливается только
-		// на dedicated-сервере.
-		if (
-			FabricLoader.getInstance().environmentType ==
-			EnvType.SERVER
-		) {
-			ProjectSyncServer.install()
-		}
 
 		// Регистрация GeckoLib NPC-сущности.
 		NpcEntities.register()
