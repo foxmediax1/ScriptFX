@@ -132,6 +132,8 @@ object ProjectSyncClient {
      * Возвращает false, если отправку нельзя начать прямо сейчас.
      * Результат передачи приходит через callback.
      */
+    fun isBusy(): Boolean = pending.isNotEmpty()
+
     fun start(
         projectRoot: Path,
         projectId: String,
