@@ -170,7 +170,7 @@ object ProjectSyncIpcClient {
                             LinkOption.NOFOLLOW_LINKS
                         )
                     ) {
-                        requestFiles += path
+                        requestFiles.add(path)
                     }
                 }
             }
