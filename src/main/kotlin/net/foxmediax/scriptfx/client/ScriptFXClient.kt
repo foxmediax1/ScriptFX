@@ -184,8 +184,8 @@ object ScriptFXClient : ClientModInitializer {
         )
 
         ClientTickEvents.END_CLIENT_TICK.register { client ->
+            ProjectSyncIpcClient.tick(client)
             ParticleRuntime.tick(1f / 20f)
-
             NpcInteractClient.tick()
             NpcDialogClient.tick()
             HudRuntime.tick()
