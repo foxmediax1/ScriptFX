@@ -1,8 +1,7 @@
+
 package net.foxmediax.scriptfx.npc
 
-import net.minecraft.server.level.ServerPlayer
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 data class NpcRuntimeState(
     val definitionId: String,
@@ -18,23 +17,110 @@ data class NpcRuntimeState(
     var visible: Boolean = true,
     var displayName: String,
     var maxHealth: Float,
-    val variables: MutableMap<String, String> = mutableMapOf()
+    val variables: MutableMap<String, String> = mutableMapOf(),
+    val projectName: String = ""
 )
 
 object NpcRuntime {
-    /** id → state; один id = один инстанс */
-    private val active = ConcurrentHashMap<String, NpcRuntimeState>()
 
-    fun get(id: String): NpcRuntimeState? = active[id]
-    fun isSpawned(id: String): Boolean = active.containsKey(id)
-    fun put(id: String, state: NpcRuntimeState) { active[id] = state }
-    fun remove(id: String): NpcRuntimeState? = active.remove(id)
-    fun all(): Map<String, NpcRuntimeState> = active.toMap()
+    private val index =
+        NpcRuntimeIndex<NpcRuntimeState>()
 
-    fun setVar(id: String, key: String, value: String) {
-        active[id]?.variables?.set(key, value)
+    fun get(
+        projectName: String,
+        id: String
+    ): NpcRuntimeState? =
+        index.get(projectName, id)
+
+    /**
+     * Совместимость со старыми вызовами.
+     * При неоднозначном ID возвращает null.
+     */
+    fun get(id: String): NpcRuntimeState? =
+        index.getUnique(id)
+
+    fun isSpawned(
+        projectName: String,
+        id: String
+    ): Boolean =
+        index.contains(projectName, id)
+
+    /**
+     * Проверяет, существует ли хотя бы один NPC с таким ID.
+     */
+    fun isSpawned(id: String): Boolean =
+        index.containsNpcId(id)
+
+    fun put(
+        projectName: String,
+        id: String,
+        state: NpcRuntimeState
+    ) {
+        index.put(projectName, id, state)
     }
 
-    fun getVar(id: String, key: String): String? =
-        active[id]?.variables?.get(key)
+    /**
+     * Совместимость со старым API.
+     */
+    fun put(
+        id: String,
+        state: NpcRuntimeState
+    ) {
+        put(state.projectName, id, state)
+    }
+
+    fun remove(
+        projectName: String,
+        id: String
+    ): NpcRuntimeState? =
+        index.remove(projectName, id)
+
+    /**
+     * Удаление по ID разрешено только при однозначном совпадении.
+     */
+    fun remove(id: String): NpcRuntimeState? =
+        index.removeUnique(id)
+
+    fun removeAll(id: String): List<NpcRuntimeState> =
+        index.removeAll(id)
+
+    fun all(): Map<NpcRuntimeKey, NpcRuntimeState> =
+        index.snapshot()
+
+    fun clear() {
+        index.clear()
+    }
+
+    fun setVar(
+        projectName: String,
+        id: String,
+        key: String,
+        value: String
+    ) {
+        get(projectName, id)?.variables?.set(key, value)
+    }
+
+    fun getVar(
+        projectName: String,
+        id: String,
+        key: String
+    ): String? =
+        get(projectName, id)?.variables?.get(key)
+
+    /**
+     * Старый API для проектов, где ID однозначен.
+     */
+    fun setVar(
+        id: String,
+        key: String,
+        value: String
+    ) {
+        get(id)?.variables?.set(key, value)
+    }
+
+    fun getVar(
+        id: String,
+        key: String
+    ): String? =
+        get(id)?.variables?.get(key)
 }
