@@ -66,11 +66,16 @@ object NpcCommands {
             }
 
             NpcManager.spawn(
-                level, id, x, y, z,
+                level,
+                id,
+                x,
+                y,
+                z,
                 words.getOrNull(0).orEmpty(),
                 words.getOrNull(1).orEmpty(),
                 angles.getOrElse(0) { 0f },
-                angles.getOrElse(1) { 0f }
+                angles.getOrElse(1) { 0f },
+                projectName = ctx.projectName
             )
             CommandResult.Continue
         }
