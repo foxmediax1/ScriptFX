@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.media
 
 import net.fabricmc.loader.api.FabricLoader
@@ -22,86 +23,306 @@ data class VideoMeta(
     val sourceMp4: File? = null
 )
 
+private data class MediaRegistryKey(
+    val projectName: String,
+    val id: String
+)
+
 object MediaRegistry {
 
-    private val sounds = linkedMapOf<String, SoundEntry>()
-    /** Кэш-аудио из ffmpeg — reload() их НЕ чистит. */
-    private val cacheSounds = linkedMapOf<String, SoundEntry>()
-    private val videos = linkedMapOf<String, VideoMeta>()
+    private val sounds =
+        linkedMapOf<MediaRegistryKey, SoundEntry>()
+
+    /**
+     * Кэш аудио, извлечённого из MP4.
+     * reload() не очищает этот кэш.
+     */
+    private val cacheSounds =
+        linkedMapOf<MediaRegistryKey, SoundEntry>()
+
+    private val videos =
+        linkedMapOf<MediaRegistryKey, VideoMeta>()
 
     fun projectsRoot(): File =
-        FabricLoader.getInstance().configDir.resolve("scriptfx/projects").toFile()
+        FabricLoader.getInstance()
+            .configDir
+            .resolve("scriptfx/projects")
+            .toFile()
 
     fun reload() {
         sounds.clear()
         videos.clear()
-        // cacheSounds не трогаем
-        val root = projectsRoot()
-        if (!root.isDirectory) return
 
-        root.listFiles()?.filter { it.isDirectory }?.forEach { projectDir ->
+        val root = projectsRoot()
+
+        if (!root.isDirectory) {
+            ScriptFXLog.info("MediaRegistry: projects directory not found")
+            return
+        }
+
+        val projects = root.listFiles()
+            ?.filter { it.isDirectory }
+            ?.sortedBy { it.name }
+            .orEmpty()
+
+        for (projectDir in projects) {
             val project = projectDir.name
 
-            File(projectDir, "audio").listFiles()
-                ?.filter { it.isFile && it.extension.equals("ogg", ignoreCase = true) }
-                ?.forEach { f ->
-                    val id = f.nameWithoutExtension
-                    val entry = SoundEntry(id, f, project)
-                    sounds[id] = entry
-                    sounds["$project/$id"] = entry
-                }
-
-            File(projectDir, "video").listFiles()
-                ?.filter { it.isFile && it.extension.equals("mp4", ignoreCase = true) }
-                ?.forEach { f ->
-                    val id = f.nameWithoutExtension
-                    val entry = VideoMeta(
-                        id = id,
-                        project = project,
-                        dir = f,
-                        fps = 24f,
-                        loop = false,
-                        soundId = null,
-                        durationSec = null,
-                        frames = emptyList(),
-                        sourceMp4 = f
-                    )
-                    videos[id] = entry
-                    videos["$project/$id"] = entry
-                    ScriptFXLog.info("Video (mp4): $project/$id")
-                }
+            loadSounds(projectDir, project)
+            loadVideos(projectDir, project)
         }
+
         ScriptFXLog.info(
-            "Media: ${sounds.size} project sounds, ${cacheSounds.size} cache, ${videos.size} videos"
+            "Media: ${sounds.size} project sounds, " +
+                    "${cacheSounds.size} cache sounds, " +
+                    "${videos.size} videos"
         )
     }
 
-    fun sound(id: String): SoundEntry? {
-        val k = id.removeSurrounding("\"").trim()
-        return sounds[k] ?: cacheSounds[k]
+    private fun loadSounds(
+        projectDir: File,
+        project: String
+    ) {
+        val audioDirectory = File(projectDir, "audio")
+
+        val files = audioDirectory.listFiles()
+            ?.filter {
+                it.isFile &&
+                        it.extension.equals("ogg", ignoreCase = true)
+            }
+            ?.sortedBy { it.name }
+            .orEmpty()
+
+        for (file in files) {
+            val id = file.nameWithoutExtension
+            val key = MediaRegistryKey(project, id)
+
+            val entry = SoundEntry(
+                id = id,
+                file = file,
+                project = project
+            )
+
+            if (sounds.containsKey(key)) {
+                ScriptFXLog.warn(
+                    "MediaRegistry: duplicate sound '$project/$id': ${file.path}"
+                )
+                continue
+            }
+
+            sounds[key] = entry
+        }
     }
 
-    fun video(id: String): VideoMeta? {
-        val k = id.removeSurrounding("\"").trim()
-        return videos[k]
+    private fun loadVideos(
+        projectDir: File,
+        project: String
+    ) {
+        val videoDirectory = File(projectDir, "video")
+
+        val files = videoDirectory.listFiles()
+            ?.filter {
+                it.isFile &&
+                        it.extension.equals("mp4", ignoreCase = true)
+            }
+            ?.sortedBy { it.name }
+            .orEmpty()
+
+        for (file in files) {
+            val id = file.nameWithoutExtension
+            val key = MediaRegistryKey(project, id)
+
+            val meta = VideoMeta(
+                id = id,
+                project = project,
+                dir = file,
+                fps = 24f,
+                loop = false,
+                soundId = null,
+                durationSec = null,
+                frames = emptyList(),
+                sourceMp4 = file
+            )
+
+            if (videos.containsKey(key)) {
+                ScriptFXLog.warn(
+                    "MediaRegistry: duplicate video '$project/$id': ${file.path}"
+                )
+                continue
+            }
+
+            videos[key] = meta
+
+            ScriptFXLog.info(
+                "Video (mp4): $project/$id"
+            )
+        }
     }
+
+    /**
+     * Звук конкретного проекта.
+     *
+     * Поддерживает как короткий ID, так и project/id.
+     */
+    fun sound(
+        projectName: String,
+        id: String
+    ): SoundEntry? =
+        soundEntry(projectName, id)
+
+    /**
+     * Совместимый поиск без контекста проекта.
+     * При неоднозначном ID возвращает null.
+     */
+    fun sound(id: String): SoundEntry? =
+        soundEntry(null, id)
+
+    fun soundEntry(
+        projectName: String?,
+        id: String
+    ): SoundEntry? {
+        val entries = sounds.values + cacheSounds.values
+
+        return resolveMediaResource(
+            entries = entries,
+            projectName = projectName,
+            id = id,
+            idOf = { it.id },
+            projectOf = { it.project }
+        )
+    }
+
+    /**
+     * Видео конкретного проекта.
+     */
+    fun video(
+        projectName: String,
+        id: String
+    ): VideoMeta? =
+        videoMeta(projectName, id)
+
+    /**
+     * Совместимый поиск без проекта.
+     * При неоднозначном ID возвращает null.
+     */
+    fun video(id: String): VideoMeta? =
+        videoMeta(null, id)
+
+    fun videoMeta(
+        projectName: String?,
+        id: String
+    ): VideoMeta? =
+        resolveMediaResource(
+            entries = videos.values,
+            projectName = projectName,
+            id = id,
+            idOf = { it.id },
+            projectOf = { it.project }
+        )
 
     fun listSounds(): List<SoundEntry> =
         (sounds.values + cacheSounds.values)
             .distinctBy { it.file.absolutePath }
-            .sortedBy { "${it.project}/${it.id}" }
+            .sortedWith(
+                compareBy<SoundEntry> { it.project }
+                    .thenBy { it.id }
+            )
 
     fun listVideos(): List<VideoMeta> =
-        videos.values.distinctBy { it.dir.absolutePath }.sortedBy { "${it.project}/${it.id}" }
+        videos.values
+            .sortedWith(
+                compareBy<VideoMeta> { it.project }
+                    .thenBy { it.id }
+            )
 
-    fun registerCacheSound(id: String, file: File, project: String) {
+    fun registerCacheSound(
+        id: String,
+        file: File,
+        project: String
+    ) {
         if (!file.isFile || file.length() <= 0L) {
-            ScriptFXLog.warn("MediaRegistry: cache sound invalid: ${file.path}")
+            ScriptFXLog.warn(
+                "MediaRegistry: cache sound invalid: ${file.path}"
+            )
             return
         }
-        cacheSounds[id] = SoundEntry(id, file, project)
+
+        val key = MediaRegistryKey(project, id)
+
+        cacheSounds[key] = SoundEntry(
+            id = id,
+            file = file,
+            project = project
+        )
+
         ScriptFXLog.info(
-            "MediaRegistry: cache sound '$id' → ${file.absolutePath} (${file.length()} bytes)"
+            "MediaRegistry: cache sound '$project/$id' → " +
+                    "${file.absolutePath} (${file.length()} bytes)"
         )
     }
+}
+
+/**
+ * Универсальное разрешение медиа по проекту и ID.
+ *
+ * Поддерживает:
+ * - короткий ID с указанным проектом;
+ * - короткий ID без проекта, если он уникален;
+ * - полный ID в формате project/id.
+ *
+ * Явно указанный в ID проект не может конфликтовать
+ * с переданным projectName.
+ */
+internal fun <T> resolveMediaResource(
+    entries: Collection<T>,
+    projectName: String?,
+    id: String,
+    idOf: (T) -> String,
+    projectOf: (T) -> String
+): T? {
+    val normalizedId = id
+        .removeSurrounding("\"")
+        .trim()
+
+    if (normalizedId.isEmpty()) {
+        return null
+    }
+
+    val requestedProject = projectName
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+    val separatorIndex = normalizedId.indexOf('/')
+
+    val qualifiedProject: String?
+    val resourceId: String
+
+    if (separatorIndex > 0 && separatorIndex < normalizedId.lastIndex) {
+        qualifiedProject = normalizedId.substring(0, separatorIndex)
+        resourceId = normalizedId.substring(separatorIndex + 1)
+
+        if (
+            requestedProject != null &&
+            requestedProject != qualifiedProject
+        ) {
+            return null
+        }
+    } else {
+        qualifiedProject = requestedProject
+        resourceId = normalizedId
+    }
+
+    if (resourceId.isBlank()) {
+        return null
+    }
+
+    val matches = entries.filter { entry ->
+        idOf(entry) == resourceId &&
+                (
+                        qualifiedProject == null ||
+                                projectOf(entry) == qualifiedProject
+                        )
+    }
+
+    return matches.singleOrNull()
 }
