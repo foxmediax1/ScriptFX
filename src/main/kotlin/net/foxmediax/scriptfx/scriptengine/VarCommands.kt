@@ -106,7 +106,7 @@ object VarCommands {
         when (scope.lowercase()) {
             "global", "g" -> ctx.setState(key, value)
             "player", "p" -> ctx.setPlayerState(key, value)
-            "temp", "t", "local" -> ctx.vars[key] = value
+            "temp", "t", "local" -> ctx.setVar(key, value)
             "quest", "q" -> ctx.setPlayerState("quest.$key", value)
             else -> ScriptFXLog.warn("var: неизвестный scope '$scope' (global|player|temp|quest)")
         }
