@@ -1,43 +1,35 @@
-
 package net.foxmediax.scriptfx.scriptengine
 
 import net.fabricmc.loader.api.FabricLoader
 import net.foxmediax.scriptfx.config.ScriptFXConfig
-import net.foxmediax.scriptfx.hud.HudRegistry
-import net.foxmediax.scriptfx.media.MediaRegistry
-import net.foxmediax.scriptfx.nodes.NodeGraphRegistry
 import net.foxmediax.scriptfx.npc.NpcRegistry
-import net.foxmediax.scriptfx.particles.ParticleRegistry
 import net.foxmediax.scriptfx.quest.QuestRegistry
-import net.foxmediax.scriptfx.triggers.TriggerRegistry
 import java.io.File
+import net.foxmediax.scriptfx.nodes.NodeCompiler
+import net.foxmediax.scriptfx.nodes.NodeGraphRegistry
 
 object ScriptManager {
 
     private val loadedScripts = mutableMapOf<String, List<ScriptCommand>>()
-    private val scheduler = ScriptScheduler(maxScripts = { ScriptFXConfig.maxScripts })
 
     /**
-     * Перечитывает игровые данные из config/scriptfx/projects.
-     *
-     * Уже выполняющиеся сценарии не останавливаются:
-     * новые запуски используют обновлённые команды.
+     * Имя скрипта -> проект, в котором он находится.
      */
+    private val scriptProjects = mutableMapOf<String, String>()
+
+    private val scheduler = ScriptScheduler(
+        maxScripts = { ScriptFXConfig.maxScripts }
+    )
+
     fun reload() {
         loadedScripts.clear()
+        scriptProjects.clear()
+
         TriggerManager.clear()
         AvatarLoader.clearCache()
-
-        // Определения и связанные игровые данные.
         NpcRegistry.reload()
         QuestRegistry.reload()
-        TriggerRegistry.reload()
         NodeGraphRegistry.reload()
-
-        // Дополнительные runtime-реестры.
-        ParticleRegistry.reload()
-        HudRegistry.reload()
-        MediaRegistry.reload()
 
         val projectsDir = FabricLoader.getInstance()
             .configDir
@@ -53,19 +45,23 @@ object ScriptManager {
 
         projectsDir.listFiles()
             ?.filter { it.isDirectory }
+            ?.sortedBy { it.name }
             ?.forEach { projectDir ->
-                val scriptsDirectory = File(projectDir, "scripts")
 
-                if (!scriptsDirectory.isDirectory) {
+                val projectName = projectDir.name
+                val scriptsDir = File(projectDir, "scripts")
+
+                if (!scriptsDir.isDirectory) {
                     return@forEach
                 }
 
-                scriptsDirectory.walkTopDown()
+                scriptsDir.walkTopDown()
                     .filter {
                         it.isFile &&
                                 it.extension.equals("sfxs", ignoreCase = true)
                     }
                     .forEach { file ->
+
                         val name = file.nameWithoutExtension
 
                         val commands = try {
@@ -80,30 +76,80 @@ object ScriptManager {
 
                         if (loadedScripts.containsKey(name)) {
                             ScriptFXLog.warn(
-                                "Скрипт с именем '$name' уже загружен " +
-                                        "из другого проекта — старый будет перезаписан"
+                                "Скрипт с именем '$name' уже загружен из другого проекта. " +
+                                        "Будет использована последняя найденная версия."
                             )
                         }
 
                         loadedScripts[name] = commands
+                        scriptProjects[name] = projectName
+
                         triggerCount += TriggerParser.registerAll(
-                            name,
-                            commands
+                            scriptName = name,
+                            commands = commands,
+                            projectName = projectName
                         )
                     }
             }
 
         ScriptFXLog.info(
             "ScriptFX: загружено скриптов — ${loadedScripts.size}, " +
-                    "триггеров — $triggerCount, " +
-                    "графов — ${NodeGraphRegistry.totalCount()}"
+                    "из них триггеров — $triggerCount"
         )
     }
 
     fun loadedScript(name: String): List<ScriptCommand>? =
         loadedScripts[name]
 
-    /** Возвращает false, если скрипт не найден или достигнут лимит. */
+    fun projectForScript(name: String): String? =
+        scriptProjects[name]
+
+    /**
+     * Определяет проект по пути:
+     *
+     * config/scriptfx/projects/<project>/scripts/<file>.sfxs
+     *
+     * Поддерживает вложенные папки внутри scripts.
+     */
+    fun projectNameForScriptFile(file: File): String? {
+        val normalizedFile = runCatching {
+            file.canonicalFile
+        }.getOrElse {
+            file.absoluteFile
+        }
+
+        var current = normalizedFile.parentFile
+
+        while (current != null) {
+            if (current.name.equals("scripts", ignoreCase = true)) {
+                val projectDirectory = current.parentFile
+                    ?: return null
+
+                val projectsDirectory = projectDirectory.parentFile
+                    ?: return null
+
+                if (
+                    projectsDirectory.name.equals(
+                        "projects",
+                        ignoreCase = true
+                    )
+                ) {
+                    return projectDirectory.name
+                }
+            }
+
+            current = current.parentFile
+        }
+
+        return null
+    }
+
+    /**
+     * Запускает загруженный скрипт.
+     *
+     * Если проект не задан вручную, берётся проект,
+     * из которого скрипт был загружен при reload().
+     */
     fun startScript(
         name: String,
         context: ScriptContext
@@ -113,61 +159,90 @@ object ScriptManager {
             return false
         }
 
+        val resolvedProject = ScriptProjectContextResolver.resolve(
+            scriptProject = scriptProjects[name],
+            inheritedProject = context.projectName
+        )
+
+        val scriptContext = context.forkForProject(
+            resolvedProject
+        )
+
         return scheduler.add(name) {
-            newRunner(commands, name, context)
+            newRunner(
+                commands,
+                name,
+                scriptContext
+            )
         }
     }
 
     /**
-     * Запуск уже готового списка команд (графы, ad-hoc).
-     * Имя должно быть уникальным в рамках лимита scheduler.
+     * Запускает заранее разобранные команды.
+     *
+     * projectName можно передать явно, например,
+     * при запуске скрипта из редактора проекта.
      */
     fun runAdHoc(
         commands: List<ScriptCommand>,
         context: ScriptContext,
-        name: String = "ad-hoc"
-    ): Boolean =
-        scheduler.add(name) {
-            newRunner(commands, name, context)
-        }
-
-    /** Скомпилировать и запустить node-граф. */
-    fun startGraph(
-        graphId: String,
-        context: ScriptContext
+        name: String = "ad-hoc",
+        projectName: String? = null
     ): Boolean {
-        val graph = NodeGraphRegistry.findById(graphId) ?: run {
-            ScriptFXLog.warn("startGraph: граф '$graphId' не найден")
-            return false
-        }
-
-        val commands = net.foxmediax.scriptfx.nodes.NodeCompiler.compile(graph)
-
-        if (commands.isEmpty()) {
-            ScriptFXLog.warn(
-                "startGraph: граф '$graphId' пуст после компиляции"
-            )
-            return false
-        }
-
-        val runName = "graph:$graphId"
-
-        val ok = runAdHoc(
-            commands,
-            context.copy(
-                newScriptName = runName,
-                newTriggerType = "graph"
-            ),
-            runName
+        val resolvedProject = ScriptProjectContextResolver.resolve(
+            explicitProject = projectName,
+            scriptProject = scriptProjects[name],
+            inheritedProject = context.projectName
         )
 
-        if (ok) {
-            ScriptFXLog.info(
-                "Граф '$graphId' запущен (${commands.size} команд)"
+        val scriptContext = context.forkForProject(
+            resolvedProject
+        )
+
+        return scheduler.add(name) {
+            newRunner(
+                commands,
+                name,
+                scriptContext
             )
         }
+    }
 
-        return ok
+    /**
+     * Запускает сохранённый узловой граф.
+     */
+    fun startGraph(
+        id: String,
+        context: ScriptContext
+    ): Boolean {
+        val graphId = id.trim()
+
+        if (graphId.isEmpty()) {
+            ScriptFXLog.warn("graph_run: пустой id графа")
+            return false
+        }
+
+        val graph = if (!context.projectName.isNullOrBlank()) {
+            NodeGraphRegistry.get(context.projectName!!, graphId)
+        } else {
+            NodeGraphRegistry.findById(graphId)
+        }
+
+        if (graph == null) {
+            ScriptFXLog.warn(
+                "graph_run: граф '$graphId' не найден"
+            )
+            return false
+        }
+
+        val commands = NodeCompiler.compile(graph)
+
+        return runAdHoc(
+            commands = commands,
+            context = context,
+            name = "graph:$graphId",
+            projectName = graph.project
+        )
     }
 
     fun stopScript(
@@ -191,7 +266,17 @@ object ScriptManager {
     ) = ScriptRunner(
         commands = commands,
         scriptName = name,
-        executor = { CommandRegistry.execute(it, context) },
-        lookup = { loadedScript(it) }
+        executor = {
+            CommandRegistry.execute(it, context)
+        },
+        lookup = {
+            loadedScript(it)
+        },
+        onScriptChanged = { nextScript ->
+            context.projectName = ScriptProjectContextResolver.resolve(
+                scriptProject = scriptProjects[nextScript],
+                inheritedProject = context.projectName
+            )
+        }
     )
 }
