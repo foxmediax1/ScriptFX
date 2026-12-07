@@ -15,25 +15,40 @@ object CurrentNpcResources {
 
     const val DEFAULT_MODEL = "scriptfx:female_models"
     const val DEFAULT_ANIMATION = "scriptfx:female_models"
-    // Важно: имя файла без лишней «s» — temple_female_skin.png
-    const val DEFAULT_TEXTURE = "scriptfx:textures/npc/temple_female_skin.png"
 
-    @JvmField var model: String = DEFAULT_MODEL
-    @JvmField var texture: String = DEFAULT_TEXTURE
-    @JvmField var animation: String = DEFAULT_ANIMATION
+    const val DEFAULT_TEXTURE =
+        "scriptfx:textures/npc/temple_female_skin.png"
 
-    fun normalizeModelOrAnim(raw: String, fallback: String): String {
-        if (raw.isBlank()) return fallback
-        if (NpcCustoms.isCustoms(raw)) return raw
+    @JvmField
+    var model: String = DEFAULT_MODEL
 
-        val ns: String
+    @JvmField
+    var texture: String = DEFAULT_TEXTURE
+
+    @JvmField
+    var animation: String = DEFAULT_ANIMATION
+
+    fun normalizeModelOrAnim(
+        raw: String,
+        fallback: String
+    ): String {
+        if (raw.isBlank()) {
+            return fallback
+        }
+
+        if (NpcCustoms.isCustoms(raw)) {
+            return raw
+        }
+
+        val namespace: String
         val body: String
+
         if (':' in raw) {
             val parts = raw.split(':', limit = 2)
-            ns = parts[0]
+            namespace = parts[0]
             body = parts[1]
         } else {
-            ns = "scriptfx"
+            namespace = "scriptfx"
             body = raw
         }
 
@@ -44,65 +59,103 @@ object CurrentNpcResources {
             .removeSuffix(".json")
             .removeSuffix(".geo")
             .removeSuffix(".animation")
-        path = path.removeSuffix(".animation").removeSuffix(".geo")
-        path = NpcCustoms.sanitizePath(path)
-        if (path.isBlank()) return fallback
 
-        val nsSafe = ns.lowercase().replace(Regex("[^a-z0-9_]"), "_")
-        return "$nsSafe:$path"
+        path = path
+            .removeSuffix(".animation")
+            .removeSuffix(".geo")
+
+        path = NpcCustoms.sanitizePath(path)
+
+        if (path.isBlank()) {
+            return fallback
+        }
+
+        val safeNamespace = namespace
+            .lowercase()
+            .replace(Regex("[^a-z0-9_]"), "_")
+
+        return "$safeNamespace:$path"
     }
 
     fun apply(entity: ScriptNpcEntity) {
         entity.syncPathsFromData()
 
-        val found = NpcRegistry.findById(entity.npcId)
-        val project = found?.first
+        /*
+         * Новые NPC получают projectName при создании.
+         * Старые сохранённые NPC без этого поля используют
+         * прежний поиск по npcId.
+         */
+        val project = entity.projectName
+            .takeIf { it.isNotBlank() }
+            ?: NpcRegistry.findById(entity.npcId)?.first
 
         val modelRaw = entity.modelPath
-        val animRaw = entity.animationPath
-        val texRaw = entity.texturePath
+        val animationRaw = entity.animationPath
+        val textureRaw = entity.texturePath
 
-        if (project != null && NpcCustoms.isCustoms(modelRaw)) {
-            val h = LocalNpcAssets.ensure(
-                project,
-                entity.npcId,
-                modelRaw,
-                animRaw.ifBlank { modelRaw },
-                texRaw.ifBlank { modelRaw }
+        if (
+            project != null &&
+            NpcCustoms.isCustoms(modelRaw)
+        ) {
+            val handle = LocalNpcAssets.ensure(
+                project = project,
+                npcId = entity.npcId,
+                modelPath = modelRaw,
+                animPath = animationRaw.ifBlank { modelRaw },
+                texPath = textureRaw.ifBlank { modelRaw }
             )
-            if (h != null) {
-                model = h.modelId.toString()
-                animation = h.animId.toString()
-                texture = h.textureId.toString()
+
+            if (handle != null) {
+                model = handle.modelId.toString()
+                animation = handle.animId.toString()
+                texture = handle.textureId.toString()
                 return
             }
+
             ScriptFXLog.warn(
-                "customs load failed npc=${entity.npcId} project=$project model=$modelRaw → default"
+                "customs load failed: npc=${entity.npcId}, " +
+                        "project=$project, model=$modelRaw"
             )
+
             model = DEFAULT_MODEL
             animation = DEFAULT_ANIMATION
             texture = DEFAULT_TEXTURE
             return
         }
 
-        model = normalizeModelOrAnim(modelRaw, DEFAULT_MODEL)
-        animation = normalizeModelOrAnim(animRaw, DEFAULT_ANIMATION)
+        model = normalizeModelOrAnim(
+            modelRaw,
+            DEFAULT_MODEL
+        )
+
+        animation = normalizeModelOrAnim(
+            animationRaw,
+            DEFAULT_ANIMATION
+        )
+
         texture = when {
-            NpcCustoms.isCustoms(texRaw) && project != null -> {
+            NpcCustoms.isCustoms(textureRaw) && project != null -> {
                 LocalNpcAssets.ensure(
-                    project,
-                    entity.npcId,
-                    modelRaw.ifBlank { texRaw },
-                    animRaw.ifBlank { texRaw },
-                    texRaw
+                    project = project,
+                    npcId = entity.npcId,
+                    modelPath = modelRaw.ifBlank { textureRaw },
+                    animPath = animationRaw.ifBlank { textureRaw },
+                    texPath = textureRaw
                 )?.textureId?.toString() ?: DEFAULT_TEXTURE
             }
-            NpcCustoms.isCustoms(texRaw) -> DEFAULT_TEXTURE
-            texRaw.isNotBlank() -> try {
-                Identifier.parse(texRaw).toString()
-            } catch (_: Exception) {
+
+            NpcCustoms.isCustoms(textureRaw) -> {
                 DEFAULT_TEXTURE
             }
+
+            textureRaw.isNotBlank() -> {
+                try {
+                    Identifier.parse(textureRaw).toString()
+                } catch (_: Exception) {
+                    DEFAULT_TEXTURE
+                }
+            }
+
             else -> DEFAULT_TEXTURE
         }
     }
@@ -110,19 +163,37 @@ object CurrentNpcResources {
 
 class ScriptNpcModel : GeoModel<ScriptNpcEntity>() {
 
-    override fun getModelResource(renderState: GeoRenderState): Identifier {
-        return safeId(CurrentNpcResources.model, CurrentNpcResources.DEFAULT_MODEL)
+    override fun getModelResource(
+        renderState: GeoRenderState
+    ): Identifier {
+        return safeId(
+            CurrentNpcResources.model,
+            CurrentNpcResources.DEFAULT_MODEL
+        )
     }
 
-    override fun getTextureResource(renderState: GeoRenderState): Identifier {
-        return safeId(CurrentNpcResources.texture, CurrentNpcResources.DEFAULT_TEXTURE)
+    override fun getTextureResource(
+        renderState: GeoRenderState
+    ): Identifier {
+        return safeId(
+            CurrentNpcResources.texture,
+            CurrentNpcResources.DEFAULT_TEXTURE
+        )
     }
 
-    override fun getAnimationResource(animatable: ScriptNpcEntity): Identifier {
-        return safeId(CurrentNpcResources.animation, CurrentNpcResources.DEFAULT_ANIMATION)
+    override fun getAnimationResource(
+        animatable: ScriptNpcEntity
+    ): Identifier {
+        return safeId(
+            CurrentNpcResources.animation,
+            CurrentNpcResources.DEFAULT_ANIMATION
+        )
     }
 
-    private fun safeId(raw: String, fallback: String): Identifier {
+    private fun safeId(
+        raw: String,
+        fallback: String
+    ): Identifier {
         return try {
             Identifier.parse(raw)
         } catch (_: Exception) {
@@ -137,12 +208,17 @@ class ScriptNpcRenderer(
     ctx,
     ScriptNpcModel()
 ) {
+
     override fun extractRenderState(
         entity: ScriptNpcEntity,
         state: LivingEntityRenderState,
         partialTick: Float
     ) {
         CurrentNpcResources.apply(entity)
-        super.extractRenderState(entity, state, partialTick)
+        super.extractRenderState(
+            entity,
+            state,
+            partialTick
+        )
     }
 }
