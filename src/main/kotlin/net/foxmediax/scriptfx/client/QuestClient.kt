@@ -17,7 +17,8 @@ data class ClientQuest(
     val title: String,
     val description: String,
     val status: String,
-    val objectives: List<ClientObjective>
+    val objectives: List<ClientObjective>,
+    val projectName: String = ""
 )
 
 /** Клиентские данные журнала квестов и всплывашки слева сверху. */
@@ -49,7 +50,8 @@ object QuestClient {
                             max(1, ob["target"].asInt),
                             ob["progress"].asInt
                         )
-                    }
+                    },
+                    o.get("projectName")?.asString.orEmpty()
                 )
             }
         }.getOrDefault(emptyList())
