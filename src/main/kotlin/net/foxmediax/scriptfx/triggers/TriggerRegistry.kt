@@ -118,9 +118,11 @@ object TriggerRegistry {
         )
     }
 
+
     fun toRuntime(def: TriggerDefinition): Trigger? {
         val body = buildBody(def.actionScript)
         val name = def.id
+
         return when (def.kind) {
             TriggerKind.ZONE -> Trigger.Checkpoint(
                 x = def.x,
@@ -128,26 +130,33 @@ object TriggerRegistry {
                 z = def.z,
                 dimension = def.dimension,
                 radius = def.radius,
-                onExit = def.onExit,
                 scriptName = name,
                 body = body,
+                projectName = def.project,
+                onExit = def.onExit,
                 once = def.once
             )
+
             TriggerKind.WORLD_START -> Trigger.WorldStart(
                 scriptName = name,
                 body = body,
+                projectName = def.project,
                 once = def.once
             )
+
             TriggerKind.INTERACT -> Trigger.GlobalPlay(
                 event = GlobalPlayEvent.PLAYER_CLICK,
                 itemId = def.itemId ?: "minecraft:stick",
                 scriptName = name,
                 body = body,
+                projectName = def.project,
                 once = def.once
             )
+
             TriggerKind.TIMER -> null
         }
     }
+
 
     private fun buildBody(action: String): List<ScriptCommand> {
         val a = action.trim()
