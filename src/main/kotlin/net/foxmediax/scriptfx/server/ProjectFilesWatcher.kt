@@ -1,4 +1,3 @@
-
 package net.foxmediax.scriptfx.server
 
 import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
@@ -125,6 +124,34 @@ class ProjectFilesWatcher private constructor(
         }
     }
 
+    /**
+     * Удаляет наблюдение за каталогом и всеми его вложенными каталогами.
+     *
+     * Вызывается после получения ENTRY_DELETE для каталога.
+     */
+    private fun unregisterTree(root: Path) {
+        val normalizedRoot = root.toAbsolutePath().normalize()
+
+        for ((key, directory) in watchKeys.entries.toList()) {
+            if (
+                directory == normalizedRoot ||
+                directory.startsWith(normalizedRoot)
+            ) {
+                key.cancel()
+                watchKeys.remove(key)
+            }
+        }
+
+        val staleDirectories = watchedDirectories.filter {
+            it == normalizedRoot ||
+                    it.startsWith(normalizedRoot)
+        }
+
+        staleDirectories.forEach {
+            watchedDirectories.remove(it)
+        }
+    }
+
     private fun watchLoop() {
         var lastRelevantChangeAt = 0L
 
@@ -154,28 +181,65 @@ class ProjectFilesWatcher private constructor(
                                 .resolve(relativePath)
                                 .normalize()
 
+                            val normalizedChangedPath =
+                                changedPath.toAbsolutePath().normalize()
+
+                            /*
+                             * Определяем тип события.
+                             *
+                             * При создании проверяем файловую систему.
+                             * При удалении используем ранее зарегистрированные
+                             * каталоги, поскольку удалённый путь уже недоступен.
+                             */
+                            val isDirectoryEvent = when (kind) {
+                                StandardWatchEventKinds.ENTRY_CREATE -> {
+                                    !Files.isSymbolicLink(normalizedChangedPath) &&
+                                            Files.isDirectory(
+                                                normalizedChangedPath,
+                                                LinkOption.NOFOLLOW_LINKS
+                                            )
+                                }
+
+                                StandardWatchEventKinds.ENTRY_DELETE -> {
+                                    watchedDirectories.contains(
+                                        normalizedChangedPath
+                                    )
+                                }
+
+                                else -> false
+                            }
+
                             if (
                                 kind == StandardWatchEventKinds.ENTRY_CREATE &&
-                                !Files.isSymbolicLink(changedPath) &&
-                                Files.isDirectory(
-                                    changedPath,
-                                    LinkOption.NOFOLLOW_LINKS
-                                )
+                                isDirectoryEvent
                             ) {
                                 try {
-                                    registerTree(changedPath)
+                                    registerTree(normalizedChangedPath)
                                 } catch (error: Exception) {
                                     ScriptFXLog.warn(
                                         "Не удалось подключить новую папку " +
-                                                "'$changedPath' к наблюдению: " +
+                                                "'$normalizedChangedPath' к наблюдению: " +
                                                 (error.message
                                                     ?: "неизвестная ошибка")
                                     )
                                 }
                             }
 
-                            if (shouldReloadFor(changedPath, kind)) {
+                            if (
+                                shouldReloadFor(
+                                    path = normalizedChangedPath,
+                                    kind = kind,
+                                    isDirectory = isDirectoryEvent
+                                )
+                            ) {
                                 lastRelevantChangeAt = System.nanoTime()
+                            }
+
+                            if (
+                                kind == StandardWatchEventKinds.ENTRY_DELETE &&
+                                isDirectoryEvent
+                            ) {
+                                unregisterTree(normalizedChangedPath)
                             }
                         }
                     }
@@ -183,7 +247,22 @@ class ProjectFilesWatcher private constructor(
                     if (!key.reset()) {
                         val removedDirectory = watchKeys.remove(key)
 
-                        if (removedDirectory != null) {
+                        /*
+                         * Если каталог всё ещё существует, но ключ наблюдения
+                         * недействителен, разрешаем зарегистрировать его снова.
+                         *
+                         * Если каталог уже удалён, оставляем его путь в
+                         * watchedDirectories до обработки ENTRY_DELETE
+                         * родительского каталога.
+                         */
+                        if (
+                            removedDirectory != null &&
+                            !Files.isSymbolicLink(removedDirectory) &&
+                            Files.isDirectory(
+                                removedDirectory,
+                                LinkOption.NOFOLLOW_LINKS
+                            )
+                        ) {
                             watchedDirectories.remove(removedDirectory)
                         }
                     }
@@ -191,6 +270,7 @@ class ProjectFilesWatcher private constructor(
 
                 if (lastRelevantChangeAt != 0L) {
                     val elapsed = System.nanoTime() - lastRelevantChangeAt
+
                     val debounceNanos = TimeUnit.MILLISECONDS.toNanos(
                         DEBOUNCE_MS
                     )
@@ -298,12 +378,26 @@ class ProjectFilesWatcher private constructor(
 
         /**
          * Проверка события вынесена отдельно для unit-тестов.
+         *
+         * isDirectory позволяет правильно обрабатывать каталоги,
+         * в имени которых присутствует точка.
          */
         internal fun shouldReloadFor(
             path: Path,
-            kind: WatchEvent.Kind<*>
+            kind: WatchEvent.Kind<*>,
+            isDirectory: Boolean = false
         ): Boolean {
             if (kind == StandardWatchEventKinds.OVERFLOW) {
+                return true
+            }
+
+            if (
+                isDirectory &&
+                (
+                        kind == StandardWatchEventKinds.ENTRY_CREATE ||
+                                kind == StandardWatchEventKinds.ENTRY_DELETE
+                        )
+            ) {
                 return true
             }
 
@@ -318,7 +412,7 @@ class ProjectFilesWatcher private constructor(
                         kind == StandardWatchEventKinds.ENTRY_DELETE
             }
 
-            // Создание или удаление каталога проекта/ресурса.
+            // Обратная совместимость для каталогов без расширения.
             val hasNoExtension = !fileName.contains('.')
 
             return hasNoExtension &&

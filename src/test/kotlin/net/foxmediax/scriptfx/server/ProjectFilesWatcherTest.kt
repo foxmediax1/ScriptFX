@@ -1,4 +1,3 @@
-
 package net.foxmediax.scriptfx.server
 
 import java.nio.file.Path
@@ -43,7 +42,13 @@ class ProjectFilesWatcherTest {
     fun `npc definition modification triggers reload`() {
         assertTrue(
             ProjectFilesWatcher.shouldReloadFor(
-                Path.of("projects", "demo", "npc", "merchant", "merchant.fxnpc"),
+                Path.of(
+                    "projects",
+                    "demo",
+                    "npc",
+                    "merchant",
+                    "merchant.fxnpc"
+                ),
                 StandardWatchEventKinds.ENTRY_MODIFY
             )
         )
@@ -73,7 +78,12 @@ class ProjectFilesWatcherTest {
     fun `particle and hud json modification triggers reload`() {
         assertTrue(
             ProjectFilesWatcher.shouldReloadFor(
-                Path.of("projects", "demo", "particles", "magic.particle.json"),
+                Path.of(
+                    "projects",
+                    "demo",
+                    "particles",
+                    "magic.particle.json"
+                ),
                 StandardWatchEventKinds.ENTRY_MODIFY
             )
         )
@@ -122,6 +132,49 @@ class ProjectFilesWatcherTest {
             ProjectFilesWatcher.shouldReloadFor(
                 Path.of("projects", "demo", "scripts"),
                 StandardWatchEventKinds.ENTRY_DELETE
+            )
+        )
+    }
+
+    @Test
+    fun `dotted project directory creation triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                path = Path.of("projects", "project.v2"),
+                kind = StandardWatchEventKinds.ENTRY_CREATE,
+                isDirectory = true
+            )
+        )
+    }
+
+    @Test
+    fun `dotted project directory deletion triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                path = Path.of("projects", "project.v2"),
+                kind = StandardWatchEventKinds.ENTRY_DELETE,
+                isDirectory = true
+            )
+        )
+    }
+
+    @Test
+    fun `dotted directory is not inferred from filename alone`() {
+        assertFalse(
+            ProjectFilesWatcher.shouldReloadFor(
+                path = Path.of("projects", "project.v2"),
+                kind = StandardWatchEventKinds.ENTRY_CREATE,
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `watch service overflow triggers reload`() {
+        assertTrue(
+            ProjectFilesWatcher.shouldReloadFor(
+                Path.of("projects", "demo"),
+                StandardWatchEventKinds.OVERFLOW
             )
         )
     }
