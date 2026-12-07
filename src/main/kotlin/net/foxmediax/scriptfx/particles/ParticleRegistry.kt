@@ -1,8 +1,14 @@
+
 package net.foxmediax.scriptfx.particles
 
 import net.fabricmc.loader.api.FabricLoader
 import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
 import java.io.File
+
+private data class ParticleRegistryKey(
+    val projectName: String,
+    val identifier: String
+)
 
 object ParticleRegistry {
 
@@ -12,7 +18,8 @@ object ParticleRegistry {
         val project: String
     )
 
-    private val byId = mutableMapOf<String, Entry>()
+    private val byProjectAndIdentifier =
+        linkedMapOf<ParticleRegistryKey, Entry>()
 
     fun projectsRoot(): File =
         FabricLoader.getInstance()
@@ -21,49 +28,130 @@ object ParticleRegistry {
             .toFile()
 
     fun reload() {
-        byId.clear()
+        byProjectAndIdentifier.clear()
+
         val root = projectsRoot()
         if (!root.isDirectory) return
 
-        root.listFiles()?.filter { it.isDirectory }?.forEach { projectDir ->
-            val dir = File(projectDir, "particles")
-            if (!dir.isDirectory) return@forEach
-            dir.walkTopDown()
-                .filter { it.isFile && it.name.endsWith(".particle.json", ignoreCase = true) }
-                .forEach { file ->
-                    val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
-                    val effect = ParticleEffect.parse(text)
-                    if (effect != null) {
-                        val entry = Entry(effect, file, projectDir.name)
-                        byId[effect.identifier] = entry
-                        val short = effect.identifier.substringAfter(':', effect.identifier)
-                        if (short != effect.identifier) {
-                            byId.putIfAbsent(short, entry)
-                        }
-                        ScriptFXLog.info("Particle loaded: ${effect.identifier} (${file.name})")
-                    } else {
-                        ScriptFXLog.warn("Particle parse failed: ${file.path}")
-                    }
+        val projects = root.listFiles()
+            ?.filter { it.isDirectory }
+            ?.sortedBy { it.name }
+            .orEmpty()
+
+        for (projectDir in projects) {
+            val particleDirectory = File(projectDir, "particles")
+            if (!particleDirectory.isDirectory) continue
+
+            val files = particleDirectory.walkTopDown()
+                .filter {
+                    it.isFile &&
+                            it.name.endsWith(".particle.json", ignoreCase = true)
                 }
+                .sortedBy { it.absolutePath }
+                .toList()
+
+            for (file in files) {
+                val text = runCatching { file.readText() }
+                    .getOrElse {
+                        ScriptFXLog.warn(
+                            "Particle read failed: ${file.path}: ${it.message}"
+                        )
+                        continue
+                    }
+
+                val effect = ParticleEffect.parse(text)
+
+                if (effect == null) {
+                    ScriptFXLog.warn(
+                        "Particle parse failed: ${file.path}"
+                    )
+                    continue
+                }
+
+                val key = ParticleRegistryKey(
+                    projectName = projectDir.name,
+                    identifier = effect.identifier
+                )
+
+                val entry = Entry(
+                    effect = effect,
+                    file = file,
+                    project = projectDir.name
+                )
+
+                val previous = byProjectAndIdentifier.putIfAbsent(
+                    key,
+                    entry
+                )
+
+                if (previous != null) {
+                    ScriptFXLog.warn(
+                        "Duplicate particle identifier " +
+                                "'${effect.identifier}' in project " +
+                                "'${projectDir.name}': ${file.path}"
+                    )
+                    continue
+                }
+
+                ScriptFXLog.info(
+                    "Particle loaded: ${projectDir.name}/${effect.identifier}"
+                )
+            }
         }
+
+        ScriptFXLog.info(
+            "ParticleRegistry: loaded ${byProjectAndIdentifier.size} effect(s)"
+        )
     }
 
-    fun get(id: String): ParticleEffect? =
-        byId[id]?.effect ?: byId[id.removeSurrounding("\"")]?.effect
+    fun get(
+        projectName: String,
+        id: String
+    ): ParticleEffect? =
+        getEntry(projectName, id)?.effect
 
+    /**
+     * Совместимый поиск без проекта.
+     * При нескольких совпадениях возвращает null.
+     */
+    fun get(id: String): ParticleEffect? =
+        getEntry(id)?.effect
+
+    fun getEntry(
+        projectName: String,
+        id: String
+    ): Entry? =
+        resolveParticleEntry(
+            entries = byProjectAndIdentifier.values,
+            projectName = projectName,
+            id = id
+        )
+
+    /**
+     * Поиск разрешён только при уникальном совпадении
+     * среди всех загруженных проектов.
+     */
     fun getEntry(id: String): Entry? =
-        byId[id] ?: byId[id.removeSurrounding("\"")]
+        resolveParticleEntry(
+            entries = byProjectAndIdentifier.values,
+            projectName = null,
+            id = id
+        )
 
     fun list(): List<ParticleEffect> =
-        byId.values
+        byProjectAndIdentifier.values
+            .sortedWith(
+                compareBy<ParticleRegistry.Entry> { it.project }
+                    .thenBy { it.effect.identifier }
+            )
             .map { it.effect }
-            .distinctBy { it.identifier }
-            .sortedBy { it.identifier }
 
     fun listEntries(): List<Entry> =
-        byId.values
-            .distinctBy { it.effect.identifier }
-            .sortedBy { it.effect.identifier }
+        byProjectAndIdentifier.values
+            .sortedWith(
+                compareBy<Entry> { it.project }
+                    .thenBy { it.effect.identifier }
+            )
 
     fun listProjects(): List<String> =
         projectsRoot()
@@ -73,43 +161,90 @@ object ParticleRegistry {
             ?.sorted()
             .orEmpty()
 
-    enum class CreateType { BURST, STEADY }
+    enum class CreateType {
+        BURST,
+        STEADY
+    }
 
     /**
-     * Создаёт минимальный Snowstorm .particle.json и перезагружает реестр.
-     * @return identifier или null
+     * Создаёт минимальный Snowstorm .particle.json.
+     *
+     * Один и тот же identifier разрешён в разных проектах.
      */
     fun create(
         project: String,
         shortName: String,
         type: CreateType = CreateType.BURST
     ): String? {
+        if (project.isBlank()) return null
+
         val clean = shortName.trim()
             .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
             .ifBlank { return null }
 
         val projectDir = File(projectsRoot(), project)
-        val dir = File(projectDir, "particles").also { it.mkdirs() }
-        val file = File(dir, "$clean.particle.json")
+        val directory = File(projectDir, "particles")
+
+        if (!directory.exists() && !directory.mkdirs()) {
+            ScriptFXLog.warn(
+                "Particle directory creation failed: ${directory.path}"
+            )
+            return null
+        }
+
+        val file = File(directory, "$clean.particle.json")
+
         if (file.exists()) {
-            ScriptFXLog.warn("Particle file already exists: ${file.path}")
+            ScriptFXLog.warn(
+                "Particle file already exists: ${file.path}"
+            )
             return null
         }
 
         val identifier = "scriptfx:$clean"
-        file.writeText(templateJson(identifier, type))
-        reload()
-        return identifier
+
+        return runCatching {
+            file.writeText(templateJson(identifier, type))
+            reload()
+            identifier
+        }.getOrElse {
+            ScriptFXLog.warn(
+                "Particle creation failed: ${file.path}: ${it.message}"
+            )
+            null
+        }
     }
 
+    fun delete(
+        projectName: String,
+        identifier: String
+    ): Boolean {
+        val entry = getEntry(projectName, identifier) ?: return false
+
+        val deleted = runCatching {
+            entry.file.delete()
+        }.getOrDefault(false)
+
+        if (deleted) {
+            reload()
+        }
+
+        return deleted
+    }
+
+    /**
+     * Совместимое удаление без проекта.
+     * При неоднозначном ID ничего не удаляет.
+     */
     fun delete(identifier: String): Boolean {
         val entry = getEntry(identifier) ?: return false
-        val ok = entry.file.delete()
-        if (ok) reload()
-        return ok
+        return delete(entry.project, entry.effect.identifier)
     }
 
-    private fun templateJson(identifier: String, type: CreateType): String {
+    private fun templateJson(
+        identifier: String,
+        type: CreateType
+    ): String {
         val rateBlock = when (type) {
             CreateType.BURST -> """
                 "minecraft:emitter_rate_instant": {
@@ -119,6 +254,7 @@ object ParticleRegistry {
                   "active_time": 1
                 }
             """.trimIndent()
+
             CreateType.STEADY -> """
                 "minecraft:emitter_rate_steady": {
                   "spawn_rate": 20,
@@ -171,4 +307,44 @@ object ParticleRegistry {
         }
         """.trimIndent()
     }
+}
+
+/**
+ * Чистая функция разрешения эффекта.
+ *
+ * Поддерживает полный identifier и короткое имя после ':'.
+ * Если совпадений больше одного, не выбирает произвольный эффект.
+ */
+internal fun resolveParticleEntry(
+    entries: Collection<ParticleRegistry.Entry>,
+    projectName: String?,
+    id: String
+): ParticleRegistry.Entry? {
+    val normalizedId = id
+        .removeSurrounding("\"")
+        .trim()
+
+    if (normalizedId.isEmpty()) return null
+
+    val project = projectName
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+    val matches = entries.filter { entry ->
+        val sameProject =
+            project == null || entry.project == project
+
+        val fullIdentifier =
+            entry.effect.identifier == normalizedId
+
+        val shortIdentifier =
+            entry.effect.identifier.substringAfter(
+                ':',
+                entry.effect.identifier
+            ) == normalizedId
+
+        sameProject && (fullIdentifier || shortIdentifier)
+    }
+
+    return matches.singleOrNull()
 }

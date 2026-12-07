@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.network
 
 import io.netty.buffer.ByteBuf
@@ -8,9 +9,9 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 
 /**
  * Сервер → клиент.
- * action: play | stop | stop_all | attach | detach | aaa
- * targetNpcId — для attach/detach (npc id), для aaa — scale как строка
- * x,y,z — позиция (play/aaa) или offset (attach)
+ *
+ * projectName определяет проект ресурса и область действия
+ * операций над активными эмиттерами.
  */
 data class ParticlePayload(
     val action: String,
@@ -18,10 +19,12 @@ data class ParticlePayload(
     val targetNpcId: String,
     val x: Double,
     val y: Double,
-    val z: Double
+    val z: Double,
+    val projectName: String = ""
 ) : CustomPacketPayload {
 
-    override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+    override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> =
+        TYPE
 
     companion object {
         const val PLAY = "play"
@@ -29,20 +32,41 @@ data class ParticlePayload(
         const val STOP_ALL = "stop_all"
         const val ATTACH = "attach"
         const val DETACH = "detach"
-        /** AAA Particles (Effekseer): effectId = namespace:effek, targetNpcId = scale */
+
+        /**
+         * AAA Particles (Effekseer):
+         * effectId = namespace:effect
+         * targetNpcId = scale как строка
+         */
         const val AAA = "aaa"
 
         val TYPE: CustomPacketPayload.Type<ParticlePayload> =
             CustomPacketPayload.Type(ScriptFX.id("particle"))
 
-        val CODEC: StreamCodec<ByteBuf, ParticlePayload> = StreamCodec.composite(
-            ByteBufCodecs.STRING_UTF8, ParticlePayload::action,
-            ByteBufCodecs.STRING_UTF8, ParticlePayload::effectId,
-            ByteBufCodecs.STRING_UTF8, ParticlePayload::targetNpcId,
-            ByteBufCodecs.DOUBLE, ParticlePayload::x,
-            ByteBufCodecs.DOUBLE, ParticlePayload::y,
-            ByteBufCodecs.DOUBLE, ParticlePayload::z,
-            ::ParticlePayload
-        )
+        val CODEC: StreamCodec<ByteBuf, ParticlePayload> =
+            StreamCodec.composite(
+                ByteBufCodecs.STRING_UTF8,
+                ParticlePayload::action,
+
+                ByteBufCodecs.STRING_UTF8,
+                ParticlePayload::effectId,
+
+                ByteBufCodecs.STRING_UTF8,
+                ParticlePayload::targetNpcId,
+
+                ByteBufCodecs.DOUBLE,
+                ParticlePayload::x,
+
+                ByteBufCodecs.DOUBLE,
+                ParticlePayload::y,
+
+                ByteBufCodecs.DOUBLE,
+                ParticlePayload::z,
+
+                ByteBufCodecs.STRING_UTF8,
+                ParticlePayload::projectName,
+
+                ::ParticlePayload
+            )
     }
 }
