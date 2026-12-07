@@ -1,6 +1,8 @@
+
 package net.foxmediax.scriptfx.client
 
 import net.foxmediax.scriptfx.client.hud.HudRuntime
+import net.foxmediax.scriptfx.client.media.VideoPlayer
 import net.foxmediax.scriptfx.hud.HudOverlay
 import net.foxmediax.scriptfx.media.MediaRegistry
 import net.foxmediax.scriptfx.particles.ParticleRegistry
@@ -15,13 +17,28 @@ import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
 object ClientProjectResourceRefresher {
 
     fun reloadAfterSync(projectId: String) {
-        // Звуки и видео.
+        val project = projectId.trim()
+
+        if (project.isEmpty()) {
+            ScriptFXLog.warn(
+                "Обновление ресурсов пропущено: пустой ID проекта."
+            )
+            return
+        }
+
+        // Заново читаем аудио и видео из папок проектов.
         MediaRegistry.reload()
 
-        // Определения частиц.
+        // Удаляем извлечённое аудио только обновлённого проекта.
+        MediaRegistry.clearCacheSounds(project)
+
+        // Следующий запуск MP4 заново построит список кадров.
+        VideoPlayer.invalidateProjectCache(project)
+
+        // Обновляем определения частиц.
         ParticleRegistry.reload()
 
-        // Определения HUD, включая уже отображаемые элементы.
+        // Обновляем определения активных HUD.
         HudRuntime.reloadDefinitions()
 
         // Изображения HUD должны загрузиться заново.
@@ -31,7 +48,7 @@ object ClientProjectResourceRefresher {
         LocalNpcAssets.clear()
 
         ScriptFXLog.info(
-            "Клиентские ресурсы проекта '$projectId' обновлены после синхронизации."
+            "Клиентские ресурсы проекта '$project' обновлены после синхронизации."
         )
     }
 }
