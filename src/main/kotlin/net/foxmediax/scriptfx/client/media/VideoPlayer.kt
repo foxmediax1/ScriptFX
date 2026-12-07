@@ -51,6 +51,24 @@ object VideoPlayer {
     private val sessions = ArrayList<Session>()
     private val frameListCache = ConcurrentHashMap<String, List<File>>()
 
+    /**
+     * Вызывается после успешной синхронизации проекта.
+     *
+     * Уже активные видеосессии не прерываются.
+     * Следующий запуск видео перечитает список кадров с диска.
+     */
+    fun invalidateProjectCache(projectName: String) {
+        val removed = evictProjectVideoFrameCache(
+            cache = frameListCache,
+            projectName = projectName
+        )
+
+        ScriptFXLog.info(
+            "VideoPlayer: cleared $removed frame cache entr(y/ies) " +
+                    "for project '$projectName'"
+        )
+    }
+
     private val decodePool = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "scriptfx-video-frame").apply { isDaemon = true }
     }
