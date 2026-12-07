@@ -16,6 +16,8 @@ import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import net.foxmediax.scriptfx.media.MediaPlaybackKey
+import net.foxmediax.scriptfx.media.resolveMediaPlaybackKey
 
 object VideoPlayer {
 
@@ -27,6 +29,7 @@ object VideoPlayer {
 
     private data class Session(
         val id: String,
+        val projectName: String,
         val frameFiles: List<File>,
         val fps: Float,
         val loop: Boolean,
@@ -59,6 +62,8 @@ object VideoPlayer {
     private var pendingPlay: MediaPayload? = null
     private var pendingMeta: VideoMeta? = null
     private var pendingEndId: String? = null
+
+    private var pendingEndProjectName: String? = null
     private var pendingEndWasPreview = false
 
     fun hasActive(): Boolean =
@@ -75,7 +80,15 @@ object VideoPlayer {
 
         // Только lookup видео; cache-sounds не трогаем через полный wipe логики sound
         MediaRegistry.reload()
-        val meta0 = MediaRegistry.video(payload.id) ?: run {
+        val project = payload.projectName
+            .trim()
+            .takeIf { it.isNotEmpty() }
+
+        val meta0 = if (project != null) {
+            MediaRegistry.video(project, payload.id)
+        } else {
+            MediaRegistry.video(payload.id)
+        } ?: run {
             ScriptFXLog.warn("VideoPlayer: '${payload.id}' not found")
             return
         }
@@ -110,6 +123,7 @@ object VideoPlayer {
         pendingPlay = payload
         pendingMeta = meta
         pendingEndId = null
+        pendingEndProjectName = null
         fadePhase = FadePhase.TO_BLACK
         fadeStartMs = System.currentTimeMillis()
         fadeAlpha = 0f
@@ -150,6 +164,7 @@ object VideoPlayer {
 
         val session = Session(
             id = meta.id,
+            projectName = meta.project,
             frameFiles = files,
             fps = meta.fps.coerceAtLeast(1f),
             loop = meta.loop,
@@ -167,7 +182,15 @@ object VideoPlayer {
 
         if (audioFile != null && soundKey != null) {
             ScriptFXLog.info("VideoPlayer: audio → ${audioFile.absolutePath}")
-            MediaClient.playFile(soundKey, audioFile, 1f, 1f, meta.loop, videoSlider = true)
+            MediaClient.playFile(
+                key = soundKey,
+                file = audioFile,
+                volume = 1f,
+                pitch = 1f,
+                loop = meta.loop,
+                videoSlider = true,
+                projectName = meta.project
+            )
         } else {
             ScriptFXLog.warn(
                 "VideoPlayer: нет audio.ogg в ${meta.dir.absolutePath}"
@@ -179,34 +202,114 @@ object VideoPlayer {
         )
     }
 
-    fun stop(id: String) {
-        val k = id.trim()
-        if (k.isEmpty()) return
-        val removed = sessions.filter { it.id == k || it.id == k.substringAfterLast('/') }
+    fun stop(
+        id: String,
+        projectName: String = ""
+    ) {
+        val normalizedId = id.trim()
+        if (normalizedId.isEmpty()) return
+
+        val pendingKey = pendingPlay?.let {
+            MediaPlaybackKey(
+                projectName = it.projectName,
+                mediaId = it.id
+            )
+        }
+
+        val activeKeys = (
+                sessions.map {
+                    MediaPlaybackKey(
+                        projectName = it.projectName,
+                        mediaId = it.id
+                    )
+                } + listOfNotNull(pendingKey)
+                ).distinct()
+
+        val targetKey = resolveMediaPlaybackKey(
+            keys = activeKeys,
+            projectName = projectName,
+            id = normalizedId
+        ) ?: return
+
+        val removed = sessions.filter {
+            it.projectName == targetKey.projectName &&
+                    it.id == targetKey.mediaId
+        }
+
         sessions.removeAll(removed.toSet())
-        removed.forEach { releaseSession(it) }
+        removed.forEach(::releaseSession)
 
-        pendingPlay = null
-        pendingMeta = null
+        val pendingMatches = pendingKey == targetKey
 
-        if (fadePhase == FadePhase.TO_BLACK || fadePhase == FadePhase.PLAYING || removed.isNotEmpty()) {
-            startFadeFromBlack(endId = null, preview = true)
-        } else if (sessions.isEmpty() && fadePhase == FadePhase.NONE) {
-            MediaClient.endVideoMute()
+        if (pendingMatches) {
+            pendingPlay = null
+            pendingMeta = null
+        }
+
+        if (sessions.isEmpty()) {
+            if (pendingMatches || removed.isNotEmpty()) {
+                startFadeFromBlack(null, true)
+            } else if (fadePhase == FadePhase.NONE) {
+                MediaClient.endVideoMute()
+            }
+        } else if (pendingMatches && fadePhase == FadePhase.TO_BLACK) {
+            // Отменён ожидающий запуск, но другие сессии остались.
+            fadePhase = FadePhase.PLAYING
+            fadeAlpha = 1f
         }
     }
 
-    fun stopAll() {
-        sessions.toList().forEach { releaseSession(it) }
-        sessions.clear()
-        pendingPlay = null
-        pendingMeta = null
-        if (fadePhase != FadePhase.NONE && fadePhase != FadePhase.FROM_BLACK) {
+    fun stopAll(projectName: String = "") {
+        val project = projectName
+            .trim()
+            .takeIf { it.isNotEmpty() }
+
+        // Пустой проект означает старое глобальное поведение.
+        if (project == null) {
+            sessions.toList().forEach(::releaseSession)
+            sessions.clear()
+
+            pendingPlay = null
+            pendingMeta = null
+
+            if (
+                fadePhase != FadePhase.NONE &&
+                fadePhase != FadePhase.FROM_BLACK
+            ) {
+                startFadeFromBlack(null, true)
+            } else {
+                fadePhase = FadePhase.NONE
+                fadeAlpha = 0f
+                MediaClient.endVideoMute()
+            }
+
+            return
+        }
+
+        val removed = sessions.filter {
+            it.projectName == project
+        }
+
+        sessions.removeAll(removed.toSet())
+        removed.forEach(::releaseSession)
+
+        val pendingMatches =
+            pendingPlay?.projectName == project
+
+        if (pendingMatches) {
+            pendingPlay = null
+            pendingMeta = null
+        }
+
+        if (removed.isEmpty() && !pendingMatches) {
+            return
+        }
+
+        if (sessions.isEmpty()) {
             startFadeFromBlack(null, true)
-        } else {
-            fadePhase = FadePhase.NONE
-            fadeAlpha = 0f
-            MediaClient.endVideoMute()
+        } else if (pendingMatches && fadePhase == FadePhase.TO_BLACK) {
+            fadePhase = FadePhase.PLAYING
+            fadeAlpha = 1f
         }
     }
 
@@ -216,7 +319,12 @@ object VideoPlayer {
     }
 
     private fun releaseSession(s: Session) {
-        s.soundKey?.let { MediaClient.stopSound(it) }
+        s.soundKey?.let {
+            MediaClient.stopSound(
+                id = it,
+                projectName = s.projectName
+            )
+        }
         s.prefetchJob?.cancel(true)
         s.prefetchJob = null
         try {
@@ -271,10 +379,17 @@ object VideoPlayer {
                     fadeAlpha = 0f
                     fadePhase = FadePhase.NONE
                     val endId = pendingEndId
+                    val endProject = pendingEndProjectName
                     val wasPreview = pendingEndWasPreview
+
                     pendingEndId = null
+                    pendingEndProjectName = null
+
                     if (!wasPreview && !endId.isNullOrBlank()) {
-                        notifyServerVideoEnded(endId)
+                        notifyServerVideoEnded(
+                            videoId = endId,
+                            projectName = endProject.orEmpty()
+                        )
                     }
                     if (sessions.isEmpty()) {
                         MediaClient.endVideoMute()
@@ -285,9 +400,15 @@ object VideoPlayer {
         }
     }
 
-    private fun startFadeFromBlack(endId: String?, preview: Boolean) {
+    private fun startFadeFromBlack(
+        endId: String?,
+        preview: Boolean,
+        projectName: String? = null
+    ) {
         pendingEndId = endId
+        pendingEndProjectName = projectName
         pendingEndWasPreview = preview
+
         fadePhase = FadePhase.FROM_BLACK
         fadeStartMs = System.currentTimeMillis()
         fadeAlpha = 1f
@@ -315,10 +436,17 @@ object VideoPlayer {
                     idx = 0
                 } else {
                     val endedId = s.id
+                    val endedProject = s.projectName
                     val wasPreview = s.preview
+
                     it.remove()
                     releaseSession(s)
-                    startFadeFromBlack(endedId, wasPreview)
+
+                    startFadeFromBlack(
+                        endId = endedId,
+                        preview = wasPreview,
+                        projectName = endedProject
+                    )
                     continue
                 }
             }
@@ -480,13 +608,23 @@ object VideoPlayer {
         }
     }
 
-    private fun notifyServerVideoEnded(videoId: String) {
+    private fun notifyServerVideoEnded(
+        videoId: String,
+        projectName: String
+    ) {
         try {
             if (ClientPlayNetworking.canSend(MediaEndPayload.TYPE)) {
-                ClientPlayNetworking.send(MediaEndPayload(videoId))
+                ClientPlayNetworking.send(
+                    MediaEndPayload(
+                        videoId = videoId,
+                        projectName = projectName
+                    )
+                )
             }
-        } catch (t: Throwable) {
-            ScriptFXLog.warn("VideoPlayer: media_end failed: ${t.message}")
+        } catch (error: Throwable) {
+            ScriptFXLog.warn(
+                "VideoPlayer: media_end failed: ${error.message}"
+            )
         }
     }
 
