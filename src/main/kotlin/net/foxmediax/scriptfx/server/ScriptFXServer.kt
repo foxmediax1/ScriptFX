@@ -188,7 +188,8 @@ object ScriptFXServer : ModInitializer {
         ) { payload, context ->
             MediaCommands.onVideoEnded(
                 context.player(),
-                payload.videoId
+                payload.videoId,
+                payload.projectName
             )
         }
 
