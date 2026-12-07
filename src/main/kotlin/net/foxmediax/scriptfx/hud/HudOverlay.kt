@@ -61,7 +61,12 @@ object HudOverlay {
                     }
 
                     HudElementType.TEXT -> {
-                        val display = HudRuntime.textFor(def.id, el.id, el.text)
+                        val display = HudRuntime.textFor(
+                            def.project,
+                            def.id,
+                            el.id,
+                            el.text
+                        )
                         val color = applyAlpha(el.color, alpha)
                         var ly = ey
                         for (line in display.split('\n')) {

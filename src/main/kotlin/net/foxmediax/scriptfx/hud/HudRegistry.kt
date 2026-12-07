@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.hud
 
 import com.google.gson.GsonBuilder
@@ -53,162 +54,384 @@ data class HudDefinition(
     var hideAnim: HudAnim = HudAnim("hide", "fade", 200, 1f, 0f)
 )
 
+private data class HudRegistryKey(
+    val projectName: String,
+    val hudId: String
+)
+
 object HudRegistry {
 
-    private val gson = GsonBuilder().setPrettyPrinting().create()
-    private val byId = linkedMapOf<String, HudDefinition>()
+    private val gson = GsonBuilder()
+        .setPrettyPrinting()
+        .create()
+
+    private val byProjectAndId =
+        linkedMapOf<HudRegistryKey, HudDefinition>()
 
     fun projectsRoot(): File =
-        FabricLoader.getInstance().configDir.resolve("scriptfx/projects").toFile()
+        FabricLoader.getInstance()
+            .configDir
+            .resolve("scriptfx/projects")
+            .toFile()
 
     fun listProjects(): List<String> =
-        projectsRoot().listFiles()?.filter { it.isDirectory }?.map { it.name }?.sorted().orEmpty()
+        projectsRoot()
+            .listFiles()
+            ?.filter { it.isDirectory }
+            ?.map { it.name }
+            ?.sorted()
+            .orEmpty()
 
     fun reload() {
-        byId.clear()
+        byProjectAndId.clear()
+
         val root = projectsRoot()
-        if (!root.isDirectory) return
-        root.listFiles()?.filter { it.isDirectory }?.forEach { projectDir ->
-            val dir = File(projectDir, "hud")
-            if (!dir.isDirectory) return@forEach
-            dir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(".json", true) }
-                ?.forEach { file ->
-                    runCatching {
-                        parse(file.readText())?.let {
-                            it.project = projectDir.name
-                            byId[it.id] = it
-                        }
-                    }.onFailure {
-                        ScriptFXLog.warn("HUD parse failed: ${file.path}: ${it.message}")
-                    }
-                }
+
+        if (!root.isDirectory) {
+            return
         }
-        ScriptFXLog.info("HudRegistry: loaded ${byId.size} hud(s)")
+
+        val projects = root.listFiles()
+            ?.filter { it.isDirectory }
+            ?.sortedBy { it.name }
+            .orEmpty()
+
+        for (projectDir in projects) {
+            val hudDirectory = File(projectDir, "hud")
+
+            if (!hudDirectory.isDirectory) {
+                continue
+            }
+
+            val files = hudDirectory.listFiles()
+                ?.filter {
+                    it.isFile &&
+                            it.name.endsWith(".json", ignoreCase = true)
+                }
+                ?.sortedBy { it.name }
+                .orEmpty()
+
+            for (file in files) {
+                runCatching {
+                    val definition = parse(file.readText())
+                        ?: return@runCatching
+
+                    definition.project = projectDir.name
+
+                    val key = HudRegistryKey(
+                        projectName = definition.project,
+                        hudId = definition.id
+                    )
+
+                    byProjectAndId[key] = definition
+                }.onFailure {
+                    ScriptFXLog.warn(
+                        "HUD parse failed: ${file.path}: ${it.message}"
+                    )
+                }
+            }
+        }
+
+        ScriptFXLog.info(
+            "HudRegistry: loaded ${byProjectAndId.size} hud(s)"
+        )
     }
 
-    fun list(): List<HudDefinition> = byId.values.toList()
-    fun list(project: String) = byId.values.filter { it.project == project }
-    fun get(id: String): HudDefinition? = byId[id]
+    fun list(): List<HudDefinition> =
+        byProjectAndId.values.toList()
+
+    fun list(project: String): List<HudDefinition> =
+        byProjectAndId.values.filter {
+            it.project == project
+        }
+
+    /**
+     * Получает HUD конкретного проекта.
+     */
+    fun get(
+        project: String,
+        id: String
+    ): HudDefinition? =
+        byProjectAndId[
+            HudRegistryKey(
+                projectName = project,
+                hudId = id
+            )
+        ]
+
+    /**
+     * Совместимый поиск без указания проекта.
+     *
+     * Возвращает HUD только в том случае, если такой ID
+     * существует ровно в одном проекте.
+     *
+     * При неоднозначности возвращает null.
+     */
+    fun get(id: String): HudDefinition? =
+        resolveHudDefinition(
+            definitions = byProjectAndId.values,
+            projectName = null,
+            id = id
+        )
 
     fun save(def: HudDefinition): Boolean {
-        val clean = def.id.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-        if (clean.isEmpty()) return false
+        val clean = def.id
+            .trim()
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+
+        if (clean.isEmpty() || def.project.isBlank()) {
+            return false
+        }
+
         def.id = clean
-        val dir = File(File(projectsRoot(), def.project), "hud").also { it.mkdirs() }
-        File(dir, "$clean.json").writeText(toJson(def))
-        byId[clean] = def
+
+        val directory = File(
+            File(projectsRoot(), def.project),
+            "hud"
+        )
+
+        if (!directory.exists() && !directory.mkdirs()) {
+            return false
+        }
+
+        val file = File(directory, "$clean.json")
+
+        return runCatching {
+            file.writeText(toJson(def))
+
+            byProjectAndId[
+                HudRegistryKey(def.project, clean)
+            ] = def
+
+            true
+        }.getOrElse {
+            ScriptFXLog.warn(
+                "HUD save failed: ${file.path}: ${it.message}"
+            )
+            false
+        }
+    }
+
+    /**
+     * Удаляет HUD по проекту и ID.
+     */
+    fun delete(
+        project: String,
+        id: String
+    ): Boolean {
+        val key = HudRegistryKey(project, id)
+        val definition = byProjectAndId[key] ?: return false
+
+        val file = File(
+            File(
+                File(projectsRoot(), project),
+                "hud"
+            ),
+            "$id.json"
+        )
+
+        if (file.exists() && !file.delete()) {
+            return false
+        }
+
+        byProjectAndId.remove(key)
         return true
     }
 
+    /**
+     * Совместимое удаление без проекта.
+     *
+     * Не удаляет ничего, если ID неоднозначен.
+     */
     fun delete(id: String): Boolean {
-        val def = byId.remove(id) ?: return false
-        File(File(File(projectsRoot(), def.project), "hud"), "$id.json").delete()
-        return true
+        val definition = get(id) ?: return false
+        return delete(definition.project, definition.id)
     }
 
-    fun createStub(project: String, id: String, title: String = id): HudDefinition {
-        val def = HudDefinition(
+    fun createStub(
+        project: String,
+        id: String,
+        title: String = id
+    ): HudDefinition {
+        val definition = HudDefinition(
             id = id,
             title = title,
             project = project,
             elements = mutableListOf(
-                HudElement("bg", HudElementType.RECT, 0f, 0f, 220f, 120f, color = 0xCC1A1028.toInt()),
                 HudElement(
-                    "title", HudElementType.TEXT, 12f, 14f, 196f, 22f,
-                    text = title, fontSize = 14f, color = 0xFFE0D4FF.toInt()
+                    "bg",
+                    HudElementType.RECT,
+                    0f,
+                    0f,
+                    220f,
+                    120f,
+                    color = 0xCC1A1028.toInt()
                 ),
                 HudElement(
-                    "body", HudElementType.TEXT, 12f, 42f, 196f, 60f,
-                    text = "Описание HUD", fontSize = 12f, color = 0xFFB0A0C8.toInt()
+                    "title",
+                    HudElementType.TEXT,
+                    12f,
+                    14f,
+                    196f,
+                    22f,
+                    text = title,
+                    fontSize = 14f,
+                    color = 0xFFE0D4FF.toInt()
+                ),
+                HudElement(
+                    "body",
+                    HudElementType.TEXT,
+                    12f,
+                    42f,
+                    196f,
+                    60f,
+                    text = "Описание HUD",
+                    fontSize = 12f,
+                    color = 0xFFB0A0C8.toInt()
                 )
             )
         )
-        save(def)
-        return def
+
+        save(definition)
+        return definition
     }
 
     private fun toJson(def: HudDefinition): String {
-        val o = JsonObject()
-        o.addProperty("id", def.id)
-        o.addProperty("title", def.title)
-        o.addProperty("width", def.width)
-        o.addProperty("height", def.height)
-        o.addProperty("anchor", def.anchor.name)
-        o.addProperty("offsetX", def.offsetX)
-        o.addProperty("offsetY", def.offsetY)
-        o.addProperty("background", def.background)
-        val els = JsonArray()
-        def.elements.forEach { e ->
-            els.add(JsonObject().apply {
-                addProperty("id", e.id)
-                addProperty("type", e.type.name)
-                addProperty("x", e.x); addProperty("y", e.y)
-                addProperty("w", e.w); addProperty("h", e.h)
-                addProperty("text", e.text)
-                addProperty("color", e.color)
-                addProperty("fontSize", e.fontSize)
-                addProperty("imagePath", e.imagePath)
-                addProperty("visible", e.visible)
+        val root = JsonObject()
+
+        root.addProperty("id", def.id)
+        root.addProperty("title", def.title)
+        root.addProperty("width", def.width)
+        root.addProperty("height", def.height)
+        root.addProperty("anchor", def.anchor.name)
+        root.addProperty("offsetX", def.offsetX)
+        root.addProperty("offsetY", def.offsetY)
+        root.addProperty("background", def.background)
+
+        val elements = JsonArray()
+
+        def.elements.forEach { element ->
+            elements.add(JsonObject().apply {
+                addProperty("id", element.id)
+                addProperty("type", element.type.name)
+                addProperty("x", element.x)
+                addProperty("y", element.y)
+                addProperty("w", element.w)
+                addProperty("h", element.h)
+                addProperty("text", element.text)
+                addProperty("color", element.color)
+                addProperty("fontSize", element.fontSize)
+                addProperty("imagePath", element.imagePath)
+                addProperty("visible", element.visible)
             })
         }
-        o.add("elements", els)
-        fun animObj(a: HudAnim) = JsonObject().apply {
-            addProperty("id", a.id)
-            addProperty("type", a.type)
-            addProperty("durationMs", a.durationMs)
-            addProperty("from", a.from)
-            addProperty("to", a.to)
-        }
-        o.add("showAnim", animObj(def.showAnim))
-        o.add("hideAnim", animObj(def.hideAnim))
-        return gson.toJson(o)
+
+        root.add("elements", elements)
+
+        fun animationObject(animation: HudAnim) =
+            JsonObject().apply {
+                addProperty("id", animation.id)
+                addProperty("type", animation.type)
+                addProperty("durationMs", animation.durationMs)
+                addProperty("from", animation.from)
+                addProperty("to", animation.to)
+            }
+
+        root.add("showAnim", animationObject(def.showAnim))
+        root.add("hideAnim", animationObject(def.hideAnim))
+
+        return gson.toJson(root)
     }
 
     private fun parse(text: String): HudDefinition? {
-        val o = JsonParser.parseString(text).asJsonObject
-        val id = o.get("id")?.asString ?: return null
+        val root = JsonParser.parseString(text).asJsonObject
+
+        val id = root.get("id")?.asString ?: return null
+
         val elements = mutableListOf<HudElement>()
-        o.getAsJsonArray("elements")?.forEach { el ->
-            val e = el.asJsonObject
+
+        root.getAsJsonArray("elements")?.forEach { jsonElement ->
+            val element = jsonElement.asJsonObject
+
             elements += HudElement(
-                id = e.get("id")?.asString ?: "el",
-                type = runCatching { HudElementType.valueOf(e.get("type").asString) }
-                    .getOrDefault(HudElementType.TEXT),
-                x = e.get("x")?.asFloat ?: 0f,
-                y = e.get("y")?.asFloat ?: 0f,
-                w = e.get("w")?.asFloat ?: 100f,
-                h = e.get("h")?.asFloat ?: 24f,
-                text = e.get("text")?.asString ?: "",
-                color = e.get("color")?.asInt ?: 0xFFFFFFFF.toInt(),
-                fontSize = e.get("fontSize")?.asFloat ?: 12f,
-                imagePath = e.get("imagePath")?.asString ?: "",
-                visible = e.get("visible")?.asBoolean ?: true
+                id = element.get("id")?.asString ?: "el",
+                type = runCatching {
+                    HudElementType.valueOf(
+                        element.get("type").asString
+                    )
+                }.getOrDefault(HudElementType.TEXT),
+                x = element.get("x")?.asFloat ?: 0f,
+                y = element.get("y")?.asFloat ?: 0f,
+                w = element.get("w")?.asFloat ?: 100f,
+                h = element.get("h")?.asFloat ?: 24f,
+                text = element.get("text")?.asString ?: "",
+                color = element.get("color")?.asInt
+                    ?: 0xFFFFFFFF.toInt(),
+                fontSize = element.get("fontSize")?.asFloat ?: 12f,
+                imagePath = element.get("imagePath")?.asString ?: "",
+                visible = element.get("visible")?.asBoolean ?: true
             )
         }
-        fun anim(key: String, fb: HudAnim): HudAnim {
-            val a = o.getAsJsonObject(key) ?: return fb
+
+        fun parseAnimation(
+            key: String,
+            fallback: HudAnim
+        ): HudAnim {
+            val animation = root.getAsJsonObject(key)
+                ?: return fallback
+
             return HudAnim(
-                id = a.get("id")?.asString ?: fb.id,
-                type = a.get("type")?.asString ?: "fade",
-                durationMs = a.get("durationMs")?.asInt ?: 250,
-                from = a.get("from")?.asFloat ?: fb.from,
-                to = a.get("to")?.asFloat ?: fb.to
+                id = animation.get("id")?.asString ?: fallback.id,
+                type = animation.get("type")?.asString ?: "fade",
+                durationMs = animation.get("durationMs")?.asInt ?: 250,
+                from = animation.get("from")?.asFloat ?: fallback.from,
+                to = animation.get("to")?.asFloat ?: fallback.to
             )
         }
+
         return HudDefinition(
             id = id,
-            title = o.get("title")?.asString ?: id,
-            width = o.get("width")?.asFloat ?: 220f,
-            height = o.get("height")?.asFloat ?: 120f,
-            anchor = runCatching { HudAnchor.valueOf(o.get("anchor").asString) }
-                .getOrDefault(HudAnchor.TOP_LEFT),
-            offsetX = o.get("offsetX")?.asFloat ?: 12f,
-            offsetY = o.get("offsetY")?.asFloat ?: 12f,
-            background = o.get("background")?.asInt ?: 0xCC12081F.toInt(),
+            title = root.get("title")?.asString ?: id,
+            width = root.get("width")?.asFloat ?: 220f,
+            height = root.get("height")?.asFloat ?: 120f,
+            anchor = runCatching {
+                HudAnchor.valueOf(root.get("anchor").asString)
+            }.getOrDefault(HudAnchor.TOP_LEFT),
+            offsetX = root.get("offsetX")?.asFloat ?: 12f,
+            offsetY = root.get("offsetY")?.asFloat ?: 12f,
+            background = root.get("background")?.asInt
+                ?: 0xCC12081F.toInt(),
             elements = elements,
-            showAnim = anim("showAnim", HudAnim("show", "fade", 250, 0f, 1f)),
-            hideAnim = anim("hideAnim", HudAnim("hide", "fade", 200, 1f, 0f))
+            showAnim = parseAnimation(
+                "showAnim",
+                HudAnim("show", "fade", 250, 0f, 1f)
+            ),
+            hideAnim = parseAnimation(
+                "hideAnim",
+                HudAnim("hide", "fade", 200, 1f, 0f)
+            )
         )
     }
+}
+
+/**
+ * Разрешает HUD по проекту.
+ *
+ * При отсутствии projectName допускает только уникальный ID.
+ */
+internal fun resolveHudDefinition(
+    definitions: Collection<HudDefinition>,
+    projectName: String?,
+    id: String
+): HudDefinition? {
+    val project = projectName
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+    val matches = definitions.filter { definition ->
+        definition.id == id &&
+                (project == null || definition.project == project)
+    }
+
+    return matches.singleOrNull()
 }
