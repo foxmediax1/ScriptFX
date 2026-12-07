@@ -21,18 +21,7 @@ object TriggerManager {
             GlobalPlayEvent::class.java
         )
 
-    /**
-     * Игроки, находящиеся внутри контрольных точек.
-     */
-    private val insideCheckpoint =
-        HashMap<UUID, MutableSet<Trigger.Checkpoint>>()
-
-    /**
-     * Триггеры с once=true, которые уже успешно запустили скрипт.
-     *
-     * Состояние хранится в памяти до следующего clear().
-     */
-    private val firedOnce = mutableSetOf<Trigger>()
+    private val activationTracker = TriggerActivationTracker()
 
     private val wasDragonPresent =
         HashMap<ServerLevel, Boolean>()
@@ -50,8 +39,7 @@ object TriggerManager {
         worldStarts.clear()
         globalPlay.clear()
 
-        insideCheckpoint.clear()
-        firedOnce.clear()
+        activationTracker.clear()
 
         wasDragonPresent.clear()
         wasWitherPresent.clear()
@@ -102,17 +90,13 @@ object TriggerManager {
         lastFoodLevel.remove(player.uuid)
 
         worldStarts.forEach { trigger ->
-            fire(
-                trigger = trigger,
-                server = server,
-                player = player
-            )
+            fire(trigger, server, player)
         }
     }
 
     fun onPlayerLeave(uuid: UUID) {
         lastFoodLevel.remove(uuid)
-        insideCheckpoint.remove(uuid)
+        activationTracker.removePlayer(uuid)
     }
 
     // ==================== СОБЫТИЯ ИГРОКА ====================
@@ -217,34 +201,20 @@ object TriggerManager {
                                 checkpoint.z
                             ) <= radiusSq
 
-                val set = insideCheckpoint.getOrPut(
-                    player.uuid
+                val transition =
+                    activationTracker.updateCheckpointState(
+                        playerId = player.uuid,
+                        checkpoint = checkpoint,
+                        isInside = inside
+                    )
+
+                if (
+                    activationTracker.shouldFireOnCheckpointTransition(
+                        checkpoint,
+                        transition
+                    )
                 ) {
-                    HashSet()
-                }
-
-                if (inside) {
-                    val entered = set.add(checkpoint)
-
-                    // Обычный триггер срабатывает при входе.
-                    if (entered && !checkpoint.onExit) {
-                        fire(
-                            trigger = checkpoint,
-                            server = server,
-                            player = player
-                        )
-                    }
-                } else {
-                    val exited = set.remove(checkpoint)
-
-                    // Триггер onExit срабатывает при выходе.
-                    if (exited && checkpoint.onExit) {
-                        fire(
-                            trigger = checkpoint,
-                            server = server,
-                            player = player
-                        )
-                    }
+                    fire(checkpoint, server, player)
                 }
             }
         }
@@ -349,22 +319,12 @@ object TriggerManager {
 
     // ==================== ЗАПУСК СКРИПТОВ ====================
 
-    /**
-     * Запускает действие триггера.
-     *
-     * once=true:
-     * скрипт запускается только один раз за время жизни
-     * текущей регистрации триггера.
-     *
-     * Повторное срабатывание допускается, если запуск
-     * скрипта не был принят планировщиком.
-     */
     private fun fire(
         trigger: Trigger,
         server: MinecraftServer,
         player: ServerPlayer
     ) {
-        if (trigger.once && trigger in firedOnce) {
+        if (!activationTracker.canFire(trigger)) {
             return
         }
 
@@ -379,8 +339,9 @@ object TriggerManager {
             projectName = trigger.projectName
         )
 
-        if (started && trigger.once) {
-            firedOnce.add(trigger)
+        // Отмечаем once только после успешного принятия запуска.
+        if (started) {
+            activationTracker.markStarted(trigger)
         }
     }
 }
