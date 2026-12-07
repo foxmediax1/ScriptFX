@@ -315,6 +315,10 @@ object ProjectSyncIpcClient {
                     Files.deleteIfExists(requestFile)
 
                     if (success) {
+                        ClientProjectResourceRefresher.reloadAfterSync(
+                            request.projectId
+                        )
+
                         ScriptFXLog.info(
                             "Автоматическая синхронизация Studio завершена: " +
                                     "проект '${request.projectId}', " +
