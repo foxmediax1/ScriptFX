@@ -84,7 +84,7 @@ object NpcRuntime {
     fun removeAll(id: String): List<NpcRuntimeState> =
         index.removeAll(id)
 
-    fun all(): Map<NpcRuntimeKey, NpcRuntimeState> =
+    internal fun all(): Map<NpcRuntimeKey, NpcRuntimeState> =
         index.snapshot()
 
     fun clear() {
