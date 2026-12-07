@@ -6,6 +6,7 @@ import net.minecraft.world.entity.EntitySpawnReason
 
 object NpcManager {
 
+
     fun spawn(
         level: ServerLevel,
         id: String,
@@ -18,22 +19,12 @@ object NpcManager {
         pitch: Float = 0f,
         projectName: String? = null
     ): Boolean {
-        if (NpcRuntime.isSpawned(id)) {
-            ScriptFXLog.warn(
-                "npc_spawn: NPC '$id' уже в мире"
-            )
-            return false
-        }
-
         val resolvedProject = projectName
             ?.takeIf { it.isNotBlank() }
 
         val found = if (resolvedProject != null) {
-            NpcRegistry.get(
-                resolvedProject,
-                id
-            )?.let { definition ->
-                resolvedProject to definition
+            NpcRegistry.get(resolvedProject, id)?.let {
+                resolvedProject to it
             }
         } else {
             NpcRegistry.findById(id)
@@ -52,6 +43,15 @@ object NpcManager {
         }
 
         val (actualProject, definition) = found
+
+        // Проверяем занятость ID только внутри выбранного проекта.
+        if (NpcRuntime.isSpawned(actualProject, id)) {
+            ScriptFXLog.warn(
+                "npc_spawn: NPC '$id' уже запущен в проекте '$actualProject'"
+            )
+            return false
+        }
+
         val mode = NpcMode.from(
             modeRaw.ifBlank { definition.defaultMode }
         )
@@ -69,7 +69,6 @@ object NpcManager {
         entity.yHeadRot = yaw
         entity.yBodyRot = yaw
 
-        // Передаём проект и ресурсы через SynchedEntityData.
         entity.applyNpcId(id)
         entity.applyProjectName(actualProject)
         entity.applyModelPath(definition.model)
@@ -105,6 +104,7 @@ object NpcManager {
         }
 
         NpcRuntime.put(
+            actualProject,
             id,
             NpcRuntimeState(
                 definitionId = id,
@@ -118,7 +118,8 @@ object NpcManager {
                 nametag = definition.nametag,
                 silent = definition.silent,
                 displayName = definition.displayName,
-                maxHealth = definition.maxHealth
+                maxHealth = definition.maxHealth,
+                projectName = actualProject
             )
         )
 
@@ -131,77 +132,115 @@ object NpcManager {
         return true
     }
 
+
+
     fun despawn(
         level: ServerLevel,
-        id: String
+        id: String,
+        projectName: String? = null
     ): Boolean {
-        val state = NpcRuntime.remove(id) ?: run {
-            ScriptFXLog.warn(
-                "npc_despawn: '$id' не найден в мире"
-            )
+        val scopedProject = projectName
+            ?.takeIf { it.isNotBlank() }
+
+        val state = if (scopedProject != null) {
+            NpcRuntime.get(scopedProject, id)
+        } else {
+            NpcRuntime.get(id)
+        }
+
+        val entityFromState = state?.let {
+            level.getEntity(it.entityUuid) as? ScriptNpcEntity
+        }
+
+        val candidates = level.getAllEntities()
+            .filterIsInstance<ScriptNpcEntity>()
+            .filter {
+                it.npcId == id &&
+                        (
+                                scopedProject == null ||
+                                        it.projectName == scopedProject ||
+                                        it.projectName.isBlank()
+                                )
+            }
+            .toList()
+
+        val entity = entityFromState ?: candidates.singleOrNull()
+
+        if (entity == null && state == null) {
+            val message = if (scopedProject != null) {
+                "npc_despawn: '$id' не найден в проекте '$scopedProject'"
+            } else {
+                "npc_despawn: '$id' не найден или ID неоднозначен"
+            }
+
+            ScriptFXLog.warn(message)
             return false
         }
 
-        val entity = level.getEntity(state.entityUuid)
+        val actualProject = entity?.projectName
+            ?.takeIf { it.isNotBlank() }
+            ?: scopedProject
+            ?: state?.projectName?.takeIf { it.isNotBlank() }
+
+        if (actualProject != null) {
+            NpcRuntime.remove(actualProject, id)
+        } else {
+            NpcRuntime.remove(id)
+        }
+
         entity?.discard()
 
-        level.getAllEntities()
-            .filterIsInstance<ScriptNpcEntity>()
-            .filter { it.npcId == id }
-            .forEach {
-                it.discard()
-            }
-
         ScriptFXLog.info(
-            "NPC '$id' удалён"
+            "NPC '$id' удалён project=${actualProject ?: "unknown"}"
         )
 
         return true
     }
 
+
+
     fun despawnAll(
         server: net.minecraft.server.MinecraftServer
     ): Int {
-        val ids = NpcRuntime.all().keys.toList()
-        var removed = 0
-
-        for (id in ids) {
-            for (level in server.allLevels) {
-                if (level is ServerLevel && despawn(level, id)) {
-                    removed++
-                    break
-                }
+        val entities = server.allLevels
+            .flatMap { level ->
+                level.getAllEntities()
+                    .filterIsInstance<ScriptNpcEntity>()
             }
+            .distinctBy { it.uuid }
 
-            if (NpcRuntime.isSpawned(id)) {
-                NpcRuntime.remove(id)
-            }
+        entities.forEach {
+            it.discard()
         }
 
-        for (level in server.allLevels) {
-            if (level !is ServerLevel) {
-                continue
-            }
+        val removedCount = entities.size
 
-            level.getAllEntities()
-                .filterIsInstance<ScriptNpcEntity>()
-                .forEach {
-                    it.discard()
-                    removed++
-                }
-        }
+        NpcRuntime.clear()
 
-        return removed
+        ScriptFXLog.info(
+            "Удалено NPC: $removedCount"
+        )
+
+        return removedCount
     }
+
 
     fun repack(
         level: ServerLevel,
         id: String,
-        args: List<String>
+        args: List<String>,
+        projectName: String? = null
     ): Boolean {
-        val state = NpcRuntime.get(id) ?: run {
+        val scopedProject = projectName
+            ?.takeIf { it.isNotBlank() }
+
+        val state = if (scopedProject != null) {
+            NpcRuntime.get(scopedProject, id)
+        } else {
+            NpcRuntime.get(id)
+        } ?: run {
             ScriptFXLog.warn(
-                "npc_repack: '$id' не в мире"
+                "npc_repack: '$id' не найден или ID неоднозначен"
             )
             return false
         }
@@ -210,7 +249,15 @@ object NpcManager {
                 as? ScriptNpcEntity
             ?: level.getAllEntities()
                 .filterIsInstance<ScriptNpcEntity>()
-                .find { it.npcId == id }
+                .filter {
+                    it.npcId == id &&
+                            (
+                                    scopedProject == null ||
+                                            it.projectName == scopedProject ||
+                                            it.projectName.isBlank()
+                                    )
+                }
+                .singleOrNull()
             ?: return false
 
         var i = 0

@@ -83,7 +83,7 @@ object NpcCommands {
         register("npc_despawn") { ctx, args ->
             val id = args.getOrNull(0)?.removeSurrounding("\"") ?: return@register CommandResult.Continue
             val level = (ctx.player?.level() ?: ctx.server.overworld()) as ServerLevel
-            NpcManager.despawn(level, id)
+            NpcManager.despawn(level, id, ctx.projectName)
             CommandResult.Continue
         }
 
@@ -91,7 +91,7 @@ object NpcCommands {
             val id = args.getOrNull(0)?.removeSurrounding("\"") ?: return@register CommandResult.Continue
             val rest = args.drop(1)
             val level = (ctx.player?.level() ?: ctx.server.overworld()) as ServerLevel
-            NpcManager.repack(level, id, rest)
+            NpcManager.repack(level, id, rest, ctx.projectName)
             CommandResult.Continue
         }
 
@@ -112,7 +112,7 @@ object NpcCommands {
             }
 
             val level = (ref?.level() ?: ctx.server.overworld()) as ServerLevel
-            val entity = findNpc(level, id)
+            val entity = findNpc(level, id, ctx.projectName)
             if (entity == null) {
                 ScriptFXLog.warn("see_npc_K: NPC '$id' не найден")
                 return@register CommandResult.Continue
@@ -140,7 +140,7 @@ object NpcCommands {
             val pitch = args.getOrNull(2)?.removeSurrounding("\"")?.toFloatOrNull() ?: 0f
 
             val level = (ctx.player?.level() ?: ctx.server.overworld()) as ServerLevel
-            val entity = findNpc(level, id)
+            val entity = findNpc(level, id, ctx.projectName)
             if (entity == null) {
                 ScriptFXLog.warn("see_npc_C: NPC '$id' не найден")
                 return@register CommandResult.Continue
@@ -205,7 +205,7 @@ object NpcCommands {
 
             val uuid = serverPlayer.uuid
             val level = serverPlayer.level() as ServerLevel
-            val npc = findNpc(level, npcId)
+            val npc = findNpc(level, npcId, ctx.projectName)
             if (npc == null) {
                 ScriptFXLog.warn("npc_dialog_hud: NPC '$npcId' не найден в мире (диалог без камеры)")
             }
@@ -293,7 +293,7 @@ object NpcCommands {
                 return@register CommandResult.Continue
             }
             val level = (ref?.level() as? ServerLevel) ?: ctx.server.overworld()
-            val npc = findNpc(level, id)
+            val npc = findNpc(level, id, ctx.projectName)
             if (npc == null) {
                 ScriptFXLog.warn("npc_walk: NPC '$id' не найден")
                 return@register CommandResult.Continue
@@ -310,7 +310,7 @@ object NpcCommands {
                 return@register CommandResult.Continue
             }
             val level = (ctx.player?.level() as? ServerLevel) ?: ctx.server.overworld()
-            val npc = findNpc(level, id) ?: run {
+            val npc = findNpc(level, id, ctx.projectName) ?: run {
                 ScriptFXLog.warn("npc_stop: NPC '$id' не найден")
                 return@register CommandResult.Continue
             }
@@ -326,7 +326,7 @@ object NpcCommands {
                 return@register CommandResult.Continue
             }
             val level = (ctx.player?.level() as? ServerLevel) ?: ctx.server.overworld()
-            val npc = findNpc(level, id) ?: run {
+            val npc = findNpc(level, id, ctx.projectName) ?: run {
                 ScriptFXLog.warn("npc_hand: NPC '$id' не найден")
                 return@register CommandResult.Continue
             }
@@ -354,7 +354,7 @@ object NpcCommands {
                 return@register CommandResult.Continue
             }
             val level = (ctx.player?.level() as? ServerLevel) ?: ctx.server.overworld()
-            val npc = findNpc(level, id) ?: run {
+            val npc = findNpc(level, id, ctx.projectName) ?: run {
                 ScriptFXLog.warn("npc_drop: NPC '$id' не найден")
                 return@register CommandResult.Continue
             }
@@ -410,16 +410,52 @@ object NpcCommands {
         return t.toDoubleOrNull()
     }
 
-    private fun findNpc(level: ServerLevel, id: String): ScriptNpcEntity? {
-        val state = NpcRuntime.get(id)
-        if (state != null) {
-            val e = level.getEntity(state.entityUuid) as? ScriptNpcEntity
-            if (e != null) return e
+
+    private fun findNpc(
+        level: ServerLevel,
+        id: String,
+        projectName: String? = null
+    ): ScriptNpcEntity? {
+        val scopedProject = projectName
+            ?.takeIf { it.isNotBlank() }
+
+        val state = if (scopedProject != null) {
+            NpcRuntime.get(scopedProject, id)
+        } else {
+            NpcRuntime.get(id)
         }
-        return level.getAllEntities()
+
+        val entityFromState = state?.let {
+            level.getEntity(it.entityUuid) as? ScriptNpcEntity
+        }
+
+        if (
+            entityFromState != null &&
+            (
+                    scopedProject == null ||
+                            entityFromState.projectName == scopedProject ||
+                            entityFromState.projectName.isBlank()
+                    )
+        ) {
+            return entityFromState
+        }
+
+        val candidates = level.getAllEntities()
             .filterIsInstance<ScriptNpcEntity>()
-            .find { it.npcId == id }
+            .filter {
+                it.npcId == id &&
+                        (
+                                scopedProject == null ||
+                                        it.projectName == scopedProject ||
+                                        it.projectName.isBlank()
+                                )
+            }
+            .toList()
+
+        // Не выбираем случайного NPC, если ID неоднозначен.
+        return candidates.singleOrNull()
     }
+
 
     private fun facePoint(entity: ScriptNpcEntity, x: Double, y: Double, z: Double) {
         val dx = x - entity.x

@@ -438,6 +438,7 @@ object ScriptFXServer : ModInitializer {
         }
     }
 
+
     private fun killOneNpc(
         ctx: CommandContext<CommandSourceStack>
     ): Int {
@@ -455,41 +456,31 @@ object ScriptFXServer : ModInitializer {
         }
 
         val server = source.server
-        var removed = false
 
-        if (NpcRuntime.isSpawned(id)) {
-            for (level in server.allLevels) {
-                if (
-                    level is ServerLevel &&
-                    NpcManager.despawn(level, id)
-                ) {
-                    removed = true
-                    break
-                }
+        val entities = server.allLevels
+            .flatMap { level ->
+                level.getAllEntities()
+                    .filterIsInstance<ScriptNpcEntity>()
+                    .filter { it.npcId == id }
             }
+            .distinctBy { it.uuid }
 
-            NpcRuntime.remove(id)
+        entities.forEach {
+            it.discard()
         }
 
-        for (level in server.allLevels) {
-            if (level !is ServerLevel) continue
+        // Административная команда удаляет все проекты с этим ID.
+        val removedStates = NpcRuntime.removeAll(id)
 
-            val entities = level.getAllEntities()
-                .filterIsInstance<ScriptNpcEntity>()
-                .filter { it.npcId == id }
+        val removed = entities.size
 
-            entities.forEach { it.discard() }
-
-            if (entities.isNotEmpty()) {
-                removed = true
-            }
-        }
-
-        NpcRuntime.remove(id)
-
-        return if (removed) {
+        return if (removed > 0 || removedStates.isNotEmpty()) {
             source.sendSuccess(
-                { Component.literal("NPC '$id' удалён") },
+                {
+                    Component.literal(
+                        "NPC '$id' удалён (экземпляров: $removed)"
+                    )
+                },
                 true
             )
             1
@@ -500,4 +491,5 @@ object ScriptFXServer : ModInitializer {
             0
         }
     }
+
 }
