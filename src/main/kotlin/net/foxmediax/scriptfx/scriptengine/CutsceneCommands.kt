@@ -190,18 +190,20 @@ object CutsceneCommands {
                 "cutscenes/cutscene_$name"
             )
             var started = false
+
             for (id in candidates) {
-                try {
-                    ScriptManager.startScript(id, context)
+                if (ScriptManager.startScript(id, context)) {
                     started = true
+
                     ScriptFXLog.info("cutscene_play: $id")
+
                     break
-                } catch (_: Throwable) {
-                    // следующий кандидат
                 }
             }
             if (!started) {
-                ScriptFXLog.warn("cutscene_play: скрипт '$name' не найден")
+                ScriptFXLog.warn(
+                    "cutscene_play: скрипт '$name' не найден"
+                )
             }
             CommandResult.Continue
         }
