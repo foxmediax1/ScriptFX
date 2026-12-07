@@ -1,6 +1,6 @@
+
 package net.foxmediax.scriptfx.scriptengine
 
-import net.foxmediax.scriptfx.core.states.StateStorage
 import net.foxmediax.scriptfx.core.states.StatesManager
 import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
@@ -10,144 +10,186 @@ import java.util.UUID
 
 /**
  * Контекст выполнения скрипта.
- * Содержит информацию о сервере, игроке, сущности-источнике
- * и даёт удобный доступ к States.
+ *
+ * Содержит информацию о сервере, игроке и исходной сущности.
+ * Предоставляет доступ к глобальным состояниям, состояниям игроков
+ * и локальным переменным скрипта.
  */
 class ScriptContext(
     val server: MinecraftServer,
     val player: ServerPlayer? = null,
-    val subject: Entity? = null,          // кто вызвал / на ком сработало
-    val `object`: Entity? = null,         // дополнительная сущность (если есть)
-    val triggerType: String = "unknown",  // откуда запущен скрипт
-    val scriptName: String = "unknown"
+    var projectName: String? = null,
+    val vars: MutableMap<String, String> = mutableMapOf(),
+    val entity: Entity? = player
 ) {
-    /** Локальные переменные текущего запуска скрипта */
-    val vars: MutableMap<String, Any> = mutableMapOf()
 
-    // ==================== STATES ====================
+    val sourceEntity: Entity?
+        get() = entity
 
-    /** Глобальные состояния сервера */
-    val globalStates: StateStorage
-        get() = StatesManager.global()
-
-    /** Состояния текущего игрока (если есть) */
-    val playerStates: StateStorage?
-        get() = player?.let { StatesManager.player(it) }
-
-    // --- Глобальные ---
-
-    fun getState(key: String): Any? = globalStates.get(key)
-
-    fun getStateNumber(key: String, default: Double = 0.0): Double =
-        globalStates.getNumber(key, default)
-
-    fun getStateBoolean(key: String, default: Boolean = false): Boolean =
-        globalStates.getBoolean(key, default)
-
-    fun getStateString(key: String, default: String = ""): String =
-        globalStates.getString(key, default)
+    // ==================== ГЛОБАЛЬНЫЕ СОСТОЯНИЯ ====================
 
     fun setState(key: String, value: Any) {
-        globalStates.set(key, value)
+        StatesManager.global().set(key, value)
     }
+
+    fun getState(key: String): Any? =
+        StatesManager.global().get(key)
+
+    fun getStateNumber(
+        key: String,
+        default: Double = 0.0
+    ): Double =
+        StatesManager.global().getNumber(key, default)
+
+    fun getStateBoolean(
+        key: String,
+        default: Boolean = false
+    ): Boolean =
+        StatesManager.global().getBoolean(key, default)
+
+    fun getStateString(
+        key: String,
+        default: String = ""
+    ): String =
+        StatesManager.global().getString(key, default)
 
     fun addState(key: String, amount: Double) {
-        globalStates.add(key, amount)
+        StatesManager.global().add(key, amount)
     }
+
+    fun hasState(key: String): Boolean =
+        StatesManager.global().has(key)
 
     fun removeState(key: String) {
-        globalStates.remove(key)
+        StatesManager.global().remove(key)
     }
 
-    fun hasState(key: String): Boolean = globalStates.has(key)
-
-    // --- Персональные (игрока) ---
-
-    fun getPlayerState(key: String): Any? = playerStates?.get(key)
-
-    fun getPlayerStateNumber(key: String, default: Double = 0.0): Double =
-        playerStates?.getNumber(key, default) ?: default
-
-    fun getPlayerStateBoolean(key: String, default: Boolean = false): Boolean =
-        playerStates?.getBoolean(key, default) ?: default
-
-    fun getPlayerStateString(key: String, default: String = ""): String =
-        playerStates?.getString(key, default) ?: default
+    // ==================== СОСТОЯНИЯ ИГРОКА ====================
 
     fun setPlayerState(key: String, value: Any) {
-        playerStates?.set(key, value)
+        val currentPlayer = player ?: return
+        StatesManager.player(currentPlayer).set(key, value)
+    }
+
+    fun setPlayerState(
+        uuid: UUID,
+        key: String,
+        value: Any
+    ) {
+        StatesManager.player(uuid).set(key, value)
+    }
+
+    fun getPlayerState(key: String): Any? {
+        val currentPlayer = player ?: return null
+        return StatesManager.player(currentPlayer).get(key)
+    }
+
+    fun getPlayerState(
+        uuid: UUID,
+        key: String
+    ): Any? =
+        StatesManager.player(uuid).get(key)
+
+    fun getPlayerStateNumber(
+        key: String,
+        default: Double = 0.0
+    ): Double {
+        val currentPlayer = player ?: return default
+        return StatesManager.player(currentPlayer).getNumber(key, default)
+    }
+
+    fun getPlayerStateBoolean(
+        key: String,
+        default: Boolean = false
+    ): Boolean {
+        val currentPlayer = player ?: return default
+        return StatesManager.player(currentPlayer).getBoolean(key, default)
+    }
+
+    fun getPlayerStateString(
+        key: String,
+        default: String = ""
+    ): String {
+        val currentPlayer = player ?: return default
+        return StatesManager.player(currentPlayer).getString(key, default)
     }
 
     fun addPlayerState(key: String, amount: Double) {
-        playerStates?.add(key, amount)
+        val currentPlayer = player ?: return
+        StatesManager.player(currentPlayer).add(key, amount)
+    }
+
+    fun hasPlayerState(key: String): Boolean {
+        val currentPlayer = player ?: return false
+        return StatesManager.player(currentPlayer).has(key)
     }
 
     fun removePlayerState(key: String) {
-        playerStates?.remove(key)
+        val currentPlayer = player ?: return
+        StatesManager.player(currentPlayer).remove(key)
     }
 
-    fun hasPlayerState(key: String): Boolean = playerStates?.has(key) == true
+    fun hasPlayer(): Boolean =
+        player != null
 
-    // ==================== УДОБНЫЕ МЕТОДЫ ====================
+    // ==================== ЛОКАЛЬНЫЕ ПЕРЕМЕННЫЕ ====================
 
-    fun hasPlayer(): Boolean = player != null
+    fun setVar(key: String, value: Any) {
+        vars[key] = value.toString()
+    }
+
+    fun getVar(key: String): Any? =
+        vars[key]
+
+    fun getVarNumber(
+        key: String,
+        default: Double = 0.0
+    ): Double =
+        vars[key]?.toDoubleOrNull() ?: default
+
+    fun getVarString(
+        key: String,
+        default: String = ""
+    ): String =
+        vars[key] ?: default
+
+    fun hasVar(key: String): Boolean =
+        vars.containsKey(key)
+
+    fun removeVar(key: String) {
+        vars.remove(key)
+    }
+
+    // ==================== СООБЩЕНИЯ ====================
 
     fun send(message: String) {
         player?.sendSystemMessage(Component.literal(message))
     }
 
-    fun sendToAll(message: String) {
-        server.playerList.broadcastSystemMessage(Component.literal(message), false)
+    fun sendAll(message: String) {
+        server.playerList.broadcastSystemMessage(
+            Component.literal(message),
+            false
+        )
     }
 
-    fun getPlayerName(): String? = player?.name?.string
-
-    fun getPlayerUUID(): UUID? = player?.uuid
-
-    // ==================== ЛОКАЛЬНЫЕ ПЕРЕМЕННЫЕ ====================
-
-    fun setVar(key: String, value: Any) {
-        vars[key] = value
-    }
-
-    fun getVar(key: String): Any? = vars[key]
-
-    fun getVarString(key: String, default: String = ""): String =
-        vars[key]?.toString() ?: default
-
-    fun getVarNumber(key: String, default: Double = 0.0): Double {
-        return when (val v = vars[key]) {
-            is Number -> v.toDouble()
-            is String -> v.toDoubleOrNull() ?: default
-            is Boolean -> if (v) 1.0 else 0.0
-            else -> default
-        }
-    }
-
-    fun hasVar(key: String): Boolean = vars.containsKey(key)
-
-    // ==================== КОПИРОВАНИЕ ====================
+    // ==================== КОНТЕКСТ ПРОЕКТА ====================
 
     /**
-     * Создаёт новый контекст на основе текущего,
-     * но с другим игроком / скриптом / триггером.
+     * Создаёт отдельный контекст для другого скрипта.
+     *
+     * projectName изолируется, чтобы параллельные скрипты
+     * не перезаписывали проект друг друга.
+     *
+     * vars остаётся общей картой переменных связанных скриптов.
      */
-    fun copy(
-        newPlayer: ServerPlayer? = this.player,
-        newSubject: Entity? = this.subject,
-        newObject: Entity? = this.`object`,
-        newTriggerType: String = this.triggerType,
-        newScriptName: String = this.scriptName
-    ): ScriptContext {
+    fun forkForProject(targetProject: String?): ScriptContext {
         return ScriptContext(
             server = server,
-            player = newPlayer,
-            subject = newSubject,
-            `object` = newObject,
-            triggerType = newTriggerType,
-            scriptName = newScriptName
-        ).also {
-            it.vars.putAll(this.vars)
-        }
+            player = player,
+            projectName = targetProject,
+            vars = vars,
+            entity = entity
+        )
     }
 }
