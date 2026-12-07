@@ -4,18 +4,23 @@ import net.fabricmc.loader.api.FabricLoader
 import net.foxmediax.scriptfx.config.ScriptFXConfig
 import net.foxmediax.scriptfx.npc.NpcRegistry
 import net.foxmediax.scriptfx.quest.QuestRegistry
-import java.io.File
 import net.foxmediax.scriptfx.nodes.NodeCompiler
 import net.foxmediax.scriptfx.nodes.NodeGraphRegistry
+import net.foxmediax.scriptfx.nodes.nodeGraphRunnerName
+import net.foxmediax.scriptfx.nodes.parseNodeGraphReference
+import net.foxmediax.scriptfx.nodes.NodeGraphReference
+import java.io.File
 
 object ScriptManager {
 
-    private val loadedScripts = mutableMapOf<String, List<ScriptCommand>>()
+    private val loadedScripts =
+        mutableMapOf<String, List<ScriptCommand>>()
 
     /**
      * Имя скрипта -> проект, в котором он находится.
      */
-    private val scriptProjects = mutableMapOf<String, String>()
+    private val scriptProjects =
+        mutableMapOf<String, String>()
 
     private val scheduler = ScriptScheduler(
         maxScripts = { ScriptFXConfig.maxScripts }
@@ -58,7 +63,10 @@ object ScriptManager {
                 scriptsDir.walkTopDown()
                     .filter {
                         it.isFile &&
-                                it.extension.equals("sfxs", ignoreCase = true)
+                                it.extension.equals(
+                                    "sfxs",
+                                    ignoreCase = true
+                                )
                     }
                     .forEach { file ->
 
@@ -155,7 +163,9 @@ object ScriptManager {
         context: ScriptContext
     ): Boolean {
         val commands = loadedScripts[name] ?: run {
-            ScriptFXLog.warn("startscript: '$name' не найден")
+            ScriptFXLog.warn(
+                "startscript: '$name' не найден"
+            )
             return false
         }
 
@@ -210,6 +220,9 @@ object ScriptManager {
 
     /**
      * Запускает сохранённый узловой граф.
+     *
+     * Один и тот же ID может существовать в разных проектах.
+     * Внутреннее имя раннера содержит проект и ID графа.
      */
     fun startGraph(
         id: String,
@@ -218,30 +231,91 @@ object ScriptManager {
         val graphId = id.trim()
 
         if (graphId.isEmpty()) {
-            ScriptFXLog.warn("graph_run: пустой id графа")
+            ScriptFXLog.warn(
+                "graph_run: пустой id графа"
+            )
             return false
         }
 
-        val graph = if (!context.projectName.isNullOrBlank()) {
-            NodeGraphRegistry.get(context.projectName!!, graphId)
-        } else {
-            NodeGraphRegistry.findById(graphId)
-        }
+        val graph = NodeGraphRegistry.findById(
+            projectName = context.projectName,
+            id = graphId
+        )
 
         if (graph == null) {
             ScriptFXLog.warn(
-                "graph_run: граф '$graphId' не найден"
+                "graph_run: граф '$graphId' не найден " +
+                        "или его ID неоднозначен"
             )
             return false
         }
 
         val commands = NodeCompiler.compile(graph)
 
+        val runnerName = nodeGraphRunnerName(
+            projectName = graph.project,
+            graphId = graph.id
+        )
+
         return runAdHoc(
             commands = commands,
             context = context,
-            name = "graph:$graphId",
+            name = runnerName,
             projectName = graph.project
+        )
+    }
+
+    /**
+     * Останавливает только граф из указанного проекта.
+     *
+     * Если определения графа уже нет в реестре, но проект
+     * известен из контекста, всё равно можно остановить его
+     * ранее запущенный раннер.
+     *
+     * Без projectName допускается только уникальный ID.
+     */
+    fun stopGraph(
+        id: String,
+        projectName: String?,
+        reason: String = "graph_stop"
+    ): Int {
+        val graphId = id.trim()
+
+        if (graphId.isEmpty()) {
+            return 0
+        }
+
+        val graph = NodeGraphRegistry.findById(
+            projectName = projectName,
+            id = graphId
+        )
+
+        val reference = graph?.let {
+            NodeGraphReference(
+                projectName = it.project,
+                graphId = it.id
+            )
+        } ?: parseNodeGraphReference(
+            projectName = projectName,
+            id = graphId
+        )
+
+        if (reference == null) {
+            ScriptFXLog.warn(
+                "graph_stop: граф '$graphId' не найден " +
+                        "или его ID неоднозначен"
+            )
+            return 0
+        }
+
+        val runnerName = nodeGraphRunnerName(
+            projectName = reference.projectName,
+            graphId = reference.graphId
+        )
+
+        return scheduler.stop(
+            runnerName,
+            reason
         )
     }
 
