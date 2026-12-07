@@ -1,6 +1,6 @@
+
 package net.foxmediax.scriptfx.scriptengine
 
-/** Тип события для "trigger_globalplay". */
 enum class GlobalPlayEvent {
     ENDER_DRAGON_FIGHT,
     WITHER_BOSS_FIGHT,
@@ -11,25 +11,15 @@ enum class GlobalPlayEvent {
     PLAYER_CLICK
 }
 
-/**
- * Условие, которое должно выполниться, чтобы триггер сработал.
- */
-data class TriggerCondition(
-    val key: String,
-    val operator: String,      // ==, !=, >, <, >=, <=, has, !has
-    val value: String? = null
-)
-
-/**
- * Триггер создаётся командой-триггером.
- * body — команды, которые выполнятся при срабатывании.
- */
 sealed class Trigger {
+
     abstract val scriptName: String
+
     abstract val body: List<ScriptCommand>
-    abstract val conditions: List<TriggerCondition>
+
+    abstract val projectName: String?
+
     abstract val once: Boolean
-    abstract val cooldownTicks: Long
 
     class Checkpoint(
         val x: Double,
@@ -37,20 +27,18 @@ sealed class Trigger {
         val z: Double,
         val dimension: String,
         val radius: Double,
-        val onExit: Boolean = false,
         override val scriptName: String,
         override val body: List<ScriptCommand>,
-        override val conditions: List<TriggerCondition> = emptyList(),
-        override val once: Boolean = false,
-        override val cooldownTicks: Long = 0L
+        override val projectName: String? = null,
+        val onExit: Boolean = false,
+        override val once: Boolean = false
     ) : Trigger()
 
     data class WorldStart(
         override val scriptName: String,
         override val body: List<ScriptCommand>,
-        override val conditions: List<TriggerCondition> = emptyList(),
-        override val once: Boolean = false,
-        override val cooldownTicks: Long = 0L
+        override val projectName: String? = null,
+        override val once: Boolean = false
     ) : Trigger()
 
     data class GlobalPlay(
@@ -58,8 +46,7 @@ sealed class Trigger {
         val itemId: String?,
         override val scriptName: String,
         override val body: List<ScriptCommand>,
-        override val conditions: List<TriggerCondition> = emptyList(),
-        override val once: Boolean = false,
-        override val cooldownTicks: Long = 0L
+        override val projectName: String? = null,
+        override val once: Boolean = false
     ) : Trigger()
 }
