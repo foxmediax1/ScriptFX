@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.client.hud
 
 import net.foxmediax.scriptfx.hud.HudDefinition
@@ -12,87 +13,134 @@ class HudRuntimeRefreshTest {
     fun `active hud receives updated definition`() {
         val previous = HudDefinition(
             id = "dialog",
-            title = "Old dialog"
+            title = "Old dialog",
+            project = "market"
         )
 
         val updated = HudDefinition(
             id = "dialog",
-            title = "Updated dialog"
+            title = "Updated dialog",
+            project = "market"
         )
 
+        val key = HudRuntimeKey("market", "dialog")
+
         val active = linkedMapOf(
-            "dialog" to HudRuntime.Active(
+            key to HudRuntime.Active(
                 def = previous,
                 alpha = 0.65f
             )
         )
 
-        refreshActiveHudDefinitions(active) { id ->
-            if (id == "dialog") updated else null
+        refreshActiveHudDefinitions(active) { project, id ->
+            if (project == "market" && id == "dialog") {
+                updated
+            } else {
+                null
+            }
         }
 
-        assertSame(
-            updated,
-            active["dialog"]?.def
-        )
-
-        assertEquals(
-            0.65f,
-            active["dialog"]?.alpha
-        )
+        assertSame(updated, active[key]?.def)
+        assertEquals(0.65f, active[key]?.alpha)
     }
 
     @Test
     fun `removed hud disappears from active state`() {
         val deleted = HudDefinition(
             id = "deleted",
-            title = "Deleted HUD"
+            title = "Deleted HUD",
+            project = "market"
         )
+
+        val key = HudRuntimeKey("market", "deleted")
 
         val active = linkedMapOf(
-            "deleted" to HudRuntime.Active(deleted)
+            key to HudRuntime.Active(deleted)
         )
 
-        refreshActiveHudDefinitions(active) {
+        refreshActiveHudDefinitions(active) { _, _ ->
             null
         }
 
-        assertNull(active["deleted"])
+        assertNull(active[key])
         assertEquals(0, active.size)
     }
 
     @Test
-    fun `refresh preserves unrelated active hud definitions`() {
-        val first = HudDefinition(
-            id = "first",
-            title = "First"
+    fun `same hud id in different projects remains independent`() {
+        val marketHud = HudDefinition(
+            id = "dialog",
+            title = "Market dialog",
+            project = "market"
         )
 
-        val second = HudDefinition(
-            id = "second",
-            title = "Second"
+        val arenaHud = HudDefinition(
+            id = "dialog",
+            title = "Arena dialog",
+            project = "arena"
         )
 
-        val updatedSecond = HudDefinition(
-            id = "second",
-            title = "Updated second"
+        val updatedMarketHud = HudDefinition(
+            id = "dialog",
+            title = "Updated market dialog",
+            project = "market"
         )
+
+        val marketKey = HudRuntimeKey("market", "dialog")
+        val arenaKey = HudRuntimeKey("arena", "dialog")
 
         val active = linkedMapOf(
-            "first" to HudRuntime.Active(first),
-            "second" to HudRuntime.Active(second)
+            marketKey to HudRuntime.Active(marketHud),
+            arenaKey to HudRuntime.Active(arenaHud)
         )
 
-        refreshActiveHudDefinitions(active) { id ->
-            when (id) {
-                "first" -> first
-                "second" -> updatedSecond
+        refreshActiveHudDefinitions(active) { project, id ->
+            when {
+                project == "market" && id == "dialog" ->
+                    updatedMarketHud
+
+                project == "arena" && id == "dialog" ->
+                    arenaHud
+
                 else -> null
             }
         }
 
-        assertSame(first, active["first"]?.def)
-        assertSame(updatedSecond, active["second"]?.def)
+        assertSame(updatedMarketHud, active[marketKey]?.def)
+        assertSame(arenaHud, active[arenaKey]?.def)
         assertEquals(2, active.size)
+    }
+
+    @Test
+    fun `removing one project hud does not remove another project hud`() {
+        val marketHud = HudDefinition(
+            id = "dialog",
+            project = "market"
+        )
+
+        val arenaHud = HudDefinition(
+            id = "dialog",
+            project = "arena"
+        )
+
+        val marketKey = HudRuntimeKey("market", "dialog")
+        val arenaKey = HudRuntimeKey("arena", "dialog")
+
+        val active = linkedMapOf(
+            marketKey to HudRuntime.Active(marketHud),
+            arenaKey to HudRuntime.Active(arenaHud)
+        )
+
+        refreshActiveHudDefinitions(active) { project, id ->
+            if (project == "arena" && id == "dialog") {
+                arenaHud
+            } else {
+                null
+            }
+        }
+
+        assertNull(active[marketKey])
+        assertSame(arenaHud, active[arenaKey]?.def)
+        assertEquals(1, active.size)
     }
 }
