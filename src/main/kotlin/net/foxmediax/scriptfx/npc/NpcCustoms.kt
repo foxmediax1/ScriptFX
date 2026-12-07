@@ -16,11 +16,23 @@ object NpcCustoms {
             .replace(Regex("_+"), "_")
             .trim('_')
 
+    /**
+     * Приводит ссылку на ресурс NPC к имени файла.
+     *
+     * Поддерживаемые варианты:
+     *
+     * customs:merchant
+     * customs/models/merchant.geo.json
+     * customs:animations/merchant.animation.json
+     * customs:textures/merchant.png
+     */
     fun strip(path: String): String {
         var s = path.trim()
+
         if (s.startsWith(PREFIX, ignoreCase = true)) {
             s = s.substring(PREFIX.length)
         }
+
         s = s
             .removePrefix("customs/")
             .removePrefix("models/")
@@ -33,51 +45,132 @@ object NpcCustoms {
             .removeSuffix(".geo")
             .removeSuffix(".animation")
             .trim()
-        if ('/' in s) s = s.substringAfterLast('/')
+
+        if ('/' in s) {
+            s = s.substringAfterLast('/')
+        }
+
         return s
     }
 
-    fun modelFile(project: String, npcId: String, path: String): File? {
-        val name = strip(path)
-        if (name.isBlank()) return null
-        val dir = NpcRegistry.customsModels(project, npcId)
-        return listOf(
-            File(dir, "$name.geo.json"),
-            File(dir, "$name.json"),
-            File(dir, "${name.lowercase()}.geo.json"),
-            File(dir, "${name.lowercase()}.json")
-        ).firstOrNull { it.isFile }
-            ?: dir.listFiles()?.firstOrNull {
-                it.isFile && it.name.startsWith(name, ignoreCase = true) &&
-                        (it.name.endsWith(".geo.json", true) || it.name.endsWith(".json", true))
-            }
+    /**
+     * Ищет модель в папке ресурсов конкретного NPC.
+     */
+    fun modelFile(
+        project: String,
+        npcId: String,
+        path: String
+    ): File? {
+        return modelFile(
+            directory = NpcRegistry.customsModels(project, npcId),
+            path = path
+        )
     }
 
-    fun animFile(project: String, npcId: String, path: String): File? {
+    /**
+     * Разрешение модели относительно готовой папки.
+     *
+     * Internal позволяет проверять именно тот алгоритм,
+     * который использует runtime, без обращения к Minecraft.
+     */
+    internal fun modelFile(
+        directory: File,
+        path: String
+    ): File? {
         val name = strip(path)
-        if (name.isBlank()) return null
-        val dir = NpcRegistry.customsAnimations(project, npcId)
+
+        if (name.isBlank()) {
+            return null
+        }
+
         return listOf(
-            File(dir, "$name.animation.json"),
-            File(dir, "$name.json"),
-            File(dir, "${name.lowercase()}.animation.json")
-        ).firstOrNull { it.isFile }
-            ?: dir.listFiles()?.firstOrNull {
-                it.isFile && it.name.startsWith(name, ignoreCase = true) && it.name.endsWith(".json", true)
-            }
+            File(directory, "$name.geo.json"),
+            File(directory, "$name.json"),
+            File(directory, "${name.lowercase()}.geo.json"),
+            File(directory, "${name.lowercase()}.json")
+        ).firstOrNull {
+            it.isFile
+        } ?: directory.listFiles()?.firstOrNull {
+            it.isFile &&
+                    it.name.startsWith(name, ignoreCase = true) &&
+                    (
+                            it.name.endsWith(".geo.json", true) ||
+                                    it.name.endsWith(".json", true)
+                            )
+        }
     }
 
-    fun textureFile(project: String, npcId: String, path: String): File? {
+    /**
+     * Ищет анимацию в папке ресурсов конкретного NPC.
+     */
+    fun animFile(
+        project: String,
+        npcId: String,
+        path: String
+    ): File? {
+        return animFile(
+            directory = NpcRegistry.customsAnimations(project, npcId),
+            path = path
+        )
+    }
+
+    internal fun animFile(
+        directory: File,
+        path: String
+    ): File? {
         val name = strip(path)
-        if (name.isBlank()) return null
-        val dir = NpcRegistry.customsTextures(project, npcId)
+
+        if (name.isBlank()) {
+            return null
+        }
+
         return listOf(
-            File(dir, "$name.png"),
-            File(dir, "${name.lowercase()}.png"),
-            File(dir, name)
-        ).firstOrNull { it.isFile }
-            ?: dir.listFiles()?.firstOrNull {
-                it.isFile && it.name.startsWith(name, ignoreCase = true) && it.extension.equals("png", true)
-            }
+            File(directory, "$name.animation.json"),
+            File(directory, "$name.json"),
+            File(directory, "${name.lowercase()}.animation.json")
+        ).firstOrNull {
+            it.isFile
+        } ?: directory.listFiles()?.firstOrNull {
+            it.isFile &&
+                    it.name.startsWith(name, ignoreCase = true) &&
+                    it.name.endsWith(".json", true)
+        }
+    }
+
+    /**
+     * Ищет текстуру в папке ресурсов конкретного NPC.
+     */
+    fun textureFile(
+        project: String,
+        npcId: String,
+        path: String
+    ): File? {
+        return textureFile(
+            directory = NpcRegistry.customsTextures(project, npcId),
+            path = path
+        )
+    }
+
+    internal fun textureFile(
+        directory: File,
+        path: String
+    ): File? {
+        val name = strip(path)
+
+        if (name.isBlank()) {
+            return null
+        }
+
+        return listOf(
+            File(directory, "$name.png"),
+            File(directory, "${name.lowercase()}.png"),
+            File(directory, name)
+        ).firstOrNull {
+            it.isFile
+        } ?: directory.listFiles()?.firstOrNull {
+            it.isFile &&
+                    it.name.startsWith(name, ignoreCase = true) &&
+                    it.extension.equals("png", true)
+        }
     }
 }
