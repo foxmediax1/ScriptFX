@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.quest
 
 import com.google.gson.GsonBuilder
@@ -19,180 +20,443 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.math.max
 
-/** Состояние одного квеста у игрока (хранится в мире). status: active / completed / failed. */
+/** Состояние одного квеста игрока. */
 class PlayerQuest(
     var status: String = "active",
     var progress: MutableMap<String, Int> = mutableMapOf()
 )
 
-/** Серверная логика квестов. Вызывается из потока сервера (команды скриптов). */
+/** Серверная логика квестов. */
 object QuestManager {
 
-    private val gson = GsonBuilder().setPrettyPrinting().create()
-    private val mapType = object : TypeToken<MutableMap<String, PlayerQuest>>() {}.type
-    private val states = HashMap<UUID, MutableMap<String, PlayerQuest>>()
+    private val gson =
+        GsonBuilder().setPrettyPrinting().create()
+
+    private val mapType =
+        object : TypeToken<MutableMap<String, PlayerQuest>>() {}.type
+
+    /**
+     * UUID игрока -> состояния по ключу projectName/questId.
+     */
+    private val states =
+        HashMap<UUID, MutableMap<String, PlayerQuest>>()
 
     // ---------------------------------------------------------------- хранение
 
-    private fun file(server: MinecraftServer, id: UUID): Path =
-        server.getWorldPath(LevelResource.ROOT).resolve("scriptfx/quests/$id.json")
+    private fun file(
+        server: MinecraftServer,
+        id: UUID
+    ): Path =
+        server.getWorldPath(LevelResource.ROOT)
+            .resolve("scriptfx/quests/$id.json")
 
-    private fun stateOf(player: ServerPlayer): MutableMap<String, PlayerQuest> =
-        states.getOrPut(player.uuid) { load(player) }
+    private fun stateOf(
+        player: ServerPlayer
+    ): MutableMap<String, PlayerQuest> =
+        states.getOrPut(player.uuid) {
+            load(player)
+        }
 
-    private fun load(player: ServerPlayer): MutableMap<String, PlayerQuest> {
-        val f = file(player.level().server, player.uuid)
-        if (!f.exists()) return mutableMapOf()
-        return runCatching {
-            gson.fromJson<MutableMap<String, PlayerQuest>>(f.readText(), mapType) ?: mutableMapOf()
+    private fun load(
+        player: ServerPlayer
+    ): MutableMap<String, PlayerQuest> {
+        val stateFile = file(
+            player.level().server,
+            player.uuid
+        )
+
+        if (!stateFile.exists()) {
+            return mutableMapOf()
+        }
+
+        val loaded = runCatching {
+            gson.fromJson<MutableMap<String, PlayerQuest>>(
+                stateFile.readText(),
+                mapType
+            ) ?: mutableMapOf()
         }.getOrElse {
-            ScriptFXLog.warn("Квесты игрока ${player.uuid}: не удалось прочитать файл (${it.message})")
+            ScriptFXLog.warn(
+                "Квесты игрока ${player.uuid}: " +
+                        "не удалось прочитать файл (${it.message})"
+            )
             mutableMapOf()
         }
+
+        // Старые ключи без проекта переносим только при уникальном ID.
+        val migrated = migrateLegacyQuestStates(loaded) { legacyId ->
+            QuestRegistry.findById(null, legacyId)?.first
+        }
+
+        if (migrated > 0) {
+            ScriptFXLog.info(
+                "Квесты игрока ${player.uuid}: " +
+                        "перенесено старых записей — $migrated"
+            )
+
+            writeState(player, loaded)
+        }
+
+        return loaded
     }
 
     private fun persist(player: ServerPlayer) {
-        val f = file(player.level().server, player.uuid)
-        runCatching {
-            f.parent.createDirectories()
-            f.writeText(gson.toJson(stateOf(player)))
-        }.onFailure { ScriptFXLog.warn("Квесты игрока ${player.uuid}: не удалось сохранить (${it.message})") }
+        writeState(
+            player,
+            stateOf(player)
+        )
     }
+
+    private fun writeState(
+        player: ServerPlayer,
+        state: Map<String, PlayerQuest>
+    ) {
+        val stateFile = file(
+            player.level().server,
+            player.uuid
+        )
+
+        runCatching {
+            stateFile.parent.createDirectories()
+            stateFile.writeText(gson.toJson(state))
+        }.onFailure {
+            ScriptFXLog.warn(
+                "Квесты игрока ${player.uuid}: " +
+                        "не удалось сохранить (${it.message})"
+            )
+        }
+    }
+
+    private fun stateKey(
+        projectName: String,
+        questId: String
+    ): String =
+        questStateStorageKey(projectName, questId)
 
     // ---------------------------------------------------------------- события
 
-    fun onJoin(player: ServerPlayer) = sync(player)
+    fun onJoin(player: ServerPlayer) {
+        sync(player)
+    }
 
     fun onLeave(id: UUID) {
         states.remove(id)
     }
 
-    /** После /scriptfx reload: определения могли измениться, обновляем журналы. */
     fun resyncAll(server: MinecraftServer) {
-        server.playerList.players.forEach { sync(it) }
+        server.playerList.players.forEach { player ->
+            sync(player)
+        }
     }
 
     // ---------------------------------------------------------------- действия
 
-    fun start(player: ServerPlayer, questId: String): Boolean {
-        val def = definition(questId) ?: return false
+    fun start(
+        player: ServerPlayer,
+        questId: String,
+        projectName: String? = null
+    ): Boolean {
+        val resolved = definition(questId, projectName)
+            ?: return false
+
+        val (project, def) = resolved
+        val key = stateKey(project, def.id)
         val state = stateOf(player)
-        if (state[questId]?.status == "active") return false   // уже идёт
 
-        state[questId] = PlayerQuest("active")                  // повторный старт: заново
-        persist(player)
-        sync(player)
-        toast(player, "started", def.title, def.objectives.firstOrNull()?.text.orEmpty())
-        return true
-    }
-
-    fun progress(player: ServerPlayer, questId: String, objectiveId: String, amount: Int): Boolean {
-        val def = definition(questId) ?: return false
-        val quest = stateOf(player)[questId]?.takeIf { it.status == "active" } ?: return false
-        val obj = def.objectives.firstOrNull { it.id == objectiveId }
-        if (obj == null) {
-            ScriptFXLog.warn("quest_progress: у квеста '$questId' нет цели '$objectiveId'")
+        if (state[key]?.status == "active") {
             return false
         }
 
-        if (!canProgress(player, questId, objectiveId)) {
-            ScriptFXLog.info(
-                "quest_progress: '$objectiveId' закрыта (нужны предыдущие цели по графу)"
+        state[key] = PlayerQuest("active")
+
+        persist(player)
+        sync(player)
+
+        toast(
+            player,
+            "started",
+            def.title,
+            def.objectives.firstOrNull()?.text.orEmpty()
+        )
+
+        return true
+    }
+
+    fun progress(
+        player: ServerPlayer,
+        questId: String,
+        objectiveId: String,
+        amount: Int,
+        projectName: String? = null
+    ): Boolean {
+        val resolved = definition(questId, projectName)
+            ?: return false
+
+        val (project, def) = resolved
+        val quest = stateOf(player)[stateKey(project, def.id)]
+            ?.takeIf { it.status == "active" }
+            ?: return false
+
+        val objective = def.objectives.firstOrNull {
+            it.id == objectiveId
+        }
+
+        if (objective == null) {
+            ScriptFXLog.warn(
+                "quest_progress: у квеста " +
+                        "'$project/${def.id}' нет цели '$objectiveId'"
             )
             return false
         }
 
-        val target = max(1, obj.target)
-        val old = quest.progress[objectiveId] ?: 0
-        val now = (old + amount).coerceIn(0, target)
-        if (now == old) return false
+        if (!canProgress(def, quest, objectiveId)) {
+            ScriptFXLog.info(
+                "quest_progress: '$objectiveId' закрыта " +
+                        "(нужны предыдущие цели по графу)"
+            )
+            return false
+        }
 
-        quest.progress[objectiveId] = now
+        val target = max(1, objective.target)
+        val old = quest.progress[objectiveId] ?: 0
+        val updated = (old + amount).coerceIn(0, target)
+
+        if (updated == old) {
+            return false
+        }
+
+        quest.progress[objectiveId] = updated
+
         persist(player)
         sync(player)
 
-        val line = if (target > 1) "${obj.text} ($now/$target)" else obj.text
-        toast(player, "updated", def.title, if (now >= target) "✔ $line" else line)
+        val line = if (target > 1) {
+            "${objective.text} ($updated/$target)"
+        } else {
+            objective.text
+        }
+
+        toast(
+            player,
+            "updated",
+            def.title,
+            if (updated >= target) "✔ $line" else line
+        )
+
         return true
     }
 
-    fun complete(player: ServerPlayer, questId: String): Boolean {
-        val def = definition(questId) ?: return false
-        val quest = stateOf(player)[questId]?.takeIf { it.status == "active" } ?: return false
+    fun complete(
+        player: ServerPlayer,
+        questId: String,
+        projectName: String? = null
+    ): Boolean {
+        val resolved = definition(questId, projectName)
+            ?: return false
+
+        val (project, def) = resolved
+        val quest = stateOf(player)[stateKey(project, def.id)]
+            ?.takeIf { it.status == "active" }
+            ?: return false
 
         quest.status = "completed"
-        def.objectives.forEach { quest.progress[it.id] = max(1, it.target) }
+
+        def.objectives.forEach {
+            quest.progress[it.id] = max(1, it.target)
+        }
+
         persist(player)
         sync(player)
         toast(player, "completed", def.title, "")
+
         return true
     }
 
-    fun fail(player: ServerPlayer, questId: String): Boolean {
-        val def = definition(questId) ?: return false
-        val quest = stateOf(player)[questId]?.takeIf { it.status == "active" } ?: return false
+    fun fail(
+        player: ServerPlayer,
+        questId: String,
+        projectName: String? = null
+    ): Boolean {
+        val resolved = definition(questId, projectName)
+            ?: return false
+
+        val (project, def) = resolved
+        val quest = stateOf(player)[stateKey(project, def.id)]
+            ?.takeIf { it.status == "active" }
+            ?: return false
 
         quest.status = "failed"
+
         persist(player)
         sync(player)
         toast(player, "failed", def.title, "")
+
         return true
     }
 
     /** none / active / completed / failed */
-    fun statusOf(player: ServerPlayer, questId: String): String =
-        stateOf(player)[questId]?.status ?: "none"
+    fun statusOf(
+        player: ServerPlayer,
+        questId: String,
+        projectName: String? = null
+    ): String {
+        val resolved = definition(questId, projectName)
+            ?: return "none"
+
+        val (project, def) = resolved
+
+        return stateOf(player)[stateKey(project, def.id)]
+            ?.status
+            ?: "none"
+    }
+
+    fun canProgress(
+        player: ServerPlayer,
+        questId: String,
+        objectiveId: String,
+        projectName: String? = null
+    ): Boolean {
+        val resolved = definition(questId, projectName)
+            ?: return false
+
+        val (project, def) = resolved
+
+        val quest = stateOf(player)[stateKey(project, def.id)]
+            ?: return false
+
+        return canProgress(def, quest, objectiveId)
+    }
+
+    private fun canProgress(
+        definition: QuestDefinition,
+        quest: PlayerQuest,
+        objectiveId: String
+    ): Boolean {
+        if (quest.status != "active") {
+            return false
+        }
+
+        val objectiveExists = definition.objectives.any {
+            it.id == objectiveId
+        }
+
+        if (!objectiveExists) {
+            return false
+        }
+
+        val parents = definition.edges
+            .filter { it.to == objectiveId }
+            .map { it.from }
+
+        if (parents.isEmpty()) {
+            return true
+        }
+
+        return parents.all { parentId ->
+            val parentObjective =
+                definition.objectives.find { it.id == parentId }
+
+            val required = max(
+                1,
+                parentObjective?.target ?: 1
+            )
+
+            (quest.progress[parentId] ?: 0) >= required
+        }
+    }
+
+    // ---------------------------------------------------------------- разрешение
+
+    private fun definition(
+        questId: String,
+        projectName: String?
+    ): Pair<String, QuestDefinition>? {
+        val resolved = QuestRegistry.findById(
+            projectName,
+            questId
+        )
+
+        if (resolved == null) {
+            ScriptFXLog.warn(
+                "Квест '$questId' не найден или его ID неоднозначен " +
+                        "(проект: '${projectName ?: "не указан"}')"
+            )
+        }
+
+        return resolved
+    }
 
     // ---------------------------------------------------------------- сеть
 
-    private fun definition(questId: String): QuestDefinition? {
-        val def = QuestRegistry.findById(questId)?.second
-        if (def == null) ScriptFXLog.warn("Квест '$questId' не найден (файл .fxquest в папке quests проекта)")
-        return def
-    }
-
     fun sync(player: ServerPlayer) {
-        val arr = JsonArray()
-        for ((id, quest) in stateOf(player)) {
-            val def = QuestRegistry.findById(id)?.second ?: continue
-            val o = JsonObject()
-            o.addProperty("id", def.id)
-            o.addProperty("title", def.title.ifBlank { def.id })
-            o.addProperty("description", def.description)
-            o.addProperty("status", quest.status)
-            val objs = JsonArray()
-            for (ob in def.objectives) {
-                val x = JsonObject()
-                x.addProperty("id", ob.id)
-                x.addProperty("text", ob.text)
-                x.addProperty("target", max(1, ob.target))
-                x.addProperty("progress", quest.progress[ob.id] ?: 0)
-                objs.add(x)
+        val array = JsonArray()
+
+        for ((storageKey, quest) in stateOf(player)) {
+            val parsedKey = parseQuestStateStorageKey(storageKey)
+
+            val resolved = if (parsedKey != null) {
+                QuestRegistry.get(
+                    parsedKey.projectName,
+                    parsedKey.questId
+                )?.let {
+                    parsedKey.projectName to it
+                }
+            } else {
+                // Старое состояние показываем только при уникальном ID.
+                QuestRegistry.findById(null, storageKey)
+            } ?: continue
+
+            val (project, def) = resolved
+
+            val objectJson = JsonObject().apply {
+                addProperty("id", def.id)
+                addProperty("projectName", project)
+                addProperty(
+                    "title",
+                    def.title.ifBlank { def.id }
+                )
+                addProperty("description", def.description)
+                addProperty("status", quest.status)
+
+                val objectives = JsonArray()
+
+                for (objective in def.objectives) {
+                    objectives.add(
+                        JsonObject().apply {
+                            addProperty("id", objective.id)
+                            addProperty("text", objective.text)
+                            addProperty(
+                                "target",
+                                max(1, objective.target)
+                            )
+                            addProperty(
+                                "progress",
+                                quest.progress[objective.id] ?: 0
+                            )
+                        }
+                    )
+                }
+
+                add("objectives", objectives)
             }
-            o.add("objectives", objs)
-            arr.add(o)
+
+            array.add(objectJson)
         }
-        ServerPlayNetworking.send(player, QuestSyncPayload(arr.toString()))
+
+        ServerPlayNetworking.send(
+            player,
+            QuestSyncPayload(array.toString())
+        )
     }
 
-    private fun toast(player: ServerPlayer, kind: String, title: String, text: String) {
-        ServerPlayNetworking.send(player, QuestToastPayload(kind, title, text))
-    }
-
-    fun canProgress(player: ServerPlayer, questId: String, objectiveId: String): Boolean {
-        val def = definition(questId) ?: return false
-        val quest = stateOf(player)[questId] ?: return false
-        if (quest.status != "active") return false
-
-        val parents = def.edges
-            .filter { it.to == objectiveId }
-            .map { it.from }
-        if (parents.isEmpty()) return true
-
-        return parents.all { parentId ->
-            val parentObj = def.objectives.find { it.id == parentId }
-            val need = max(1, parentObj?.target ?: 1)
-            (quest.progress[parentId] ?: 0) >= need
-        }
+    private fun toast(
+        player: ServerPlayer,
+        kind: String,
+        title: String,
+        text: String
+    ) {
+        ServerPlayNetworking.send(
+            player,
+            QuestToastPayload(kind, title, text)
+        )
     }
 }
