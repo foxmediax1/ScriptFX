@@ -84,6 +84,7 @@ object ParticleRuntime {
 
     private val emitters = ArrayList<ActiveEmitter>()
 
+
     class ActiveEmitter(
         val effect: ParticleEffect,
         var originX: Double,
@@ -97,28 +98,47 @@ object ParticleRuntime {
         var spawnAcc: Float = 0f,
         var lastBurstTime: Float = 0f,
         val particles: ArrayList<LiveParticle> = ArrayList(),
-        val rng: Random = Random.Default
+        val rng: Random = Random.Default,
+        val projectName: String = ""
     ) {
         val finished: Boolean
             get() {
-                if (followNpcId != null) {
-                    return particles.isEmpty() && ageSec > 0.5f && findNpc(followNpcId!!) == null
+                val npcId = followNpcId
+
+                if (npcId != null) {
+                    return particles.isEmpty() &&
+                            ageSec > 0.5f &&
+                            findNpc(npcId, projectName) == null
                 }
+
                 val emitterDone = when (effect.lifetimeMode) {
-                    ParticleEffect.LifetimeMode.ONCE -> ageSec >= effect.activeTime
-                    ParticleEffect.LifetimeMode.LOOPING -> false
+                    ParticleEffect.LifetimeMode.ONCE ->
+                        ageSec >= effect.activeTime
+
+                    ParticleEffect.LifetimeMode.LOOPING ->
+                        false
                 }
+
                 return emitterDone && particles.isEmpty()
             }
     }
 
-    private fun findNpc(npcId: String): ScriptNpcEntity? {
+    private fun findNpc(
+        npcId: String,
+        projectName: String? = null
+    ): ScriptNpcEntity? {
         val level = Minecraft.getInstance().level ?: return null
-        for (e in level.entitiesForRendering()) {
-            if (e is ScriptNpcEntity && e.npcId == npcId) return e
-        }
-        return null
+
+        return resolveParticleNpc(
+            candidates = level.entitiesForRendering()
+                .filterIsInstance<ScriptNpcEntity>(),
+            npcId = npcId,
+            projectName = projectName,
+            npcIdOf = { it.npcId },
+            projectNameOf = { it.projectName }
+        )
     }
+
 
     fun clear() {
         emitters.clear()
@@ -138,7 +158,8 @@ object ParticleRuntime {
             em.ageSec += dtSec
 
             em.followNpcId?.let { id ->
-                val npc = findNpc(id)
+                val npc = findNpc(id, em.projectName)
+
                 if (npc != null) {
                     em.originX = npc.x + em.offsetX
                     em.originY = npc.y + em.offsetY
@@ -356,10 +377,13 @@ object ParticleRuntime {
         return Triple(dx, dy, dz)
     }
 
+
     fun handlePayload(payload: ParticlePayload) {
         when (payload.action) {
+
             ParticlePayload.AAA -> {
                 val scale = payload.targetNpcId.toFloatOrNull() ?: 1f
+
                 AaaParticleBridge.play(
                     payload.effectId,
                     payload.x,
@@ -368,48 +392,96 @@ object ParticleRuntime {
                     scale
                 )
             }
+
             ParticlePayload.PLAY -> {
                 ParticleRegistry.reload()
-                val effect = ParticleRegistry.get(payload.effectId)
-                if (effect == null) {
+
+                val entry = ParticleRegistry.getEntry(
+                    payload.projectName,
+                    payload.effectId
+                )
+
+                if (entry == null) {
                     net.foxmediax.scriptfx.scriptengine.ScriptFXLog.warn(
-                        "particle_play: эффект не найден: ${payload.effectId}"
+                        "particle_play: эффект не найден или неоднозначен: " +
+                                "${payload.projectName}/${payload.effectId}"
                     )
                     return
                 }
-                emitters.removeAll {
-                    it.effect.identifier == effect.identifier &&
-                            it.followNpcId == null &&
-                            kotlin.math.abs(it.originX - payload.x) < 0.1 &&
-                            kotlin.math.abs(it.originY - payload.y) < 0.1 &&
-                            kotlin.math.abs(it.originZ - payload.z) < 0.1
+
+                val effect = entry.effect
+                val project = entry.project
+
+                emitters.removeAll { emitter ->
+                    emitter.projectName == project &&
+                            emitter.effect.identifier == effect.identifier &&
+                            emitter.followNpcId == null &&
+                            kotlin.math.abs(emitter.originX - payload.x) < 0.1 &&
+                            kotlin.math.abs(emitter.originY - payload.y) < 0.1 &&
+                            kotlin.math.abs(emitter.originZ - payload.z) < 0.1
                 }
-                val em = ActiveEmitter(effect, payload.x, payload.y, payload.z)
+
+                val emitter = ActiveEmitter(
+                    effect = effect,
+                    originX = payload.x,
+                    originY = payload.y,
+                    originZ = payload.z,
+                    projectName = project
+                )
+
                 when (effect.rateMode) {
                     ParticleEffect.RateMode.INSTANT -> {
-                        val count = effect.spawnRate.toInt().coerceIn(1, effect.maxParticles)
-                        repeat(count) { spawnOne(em) }
-                        em.lastBurstTime = 0f
+                        val count = effect.spawnRate
+                            .toInt()
+                            .coerceIn(1, effect.maxParticles)
+
+                        repeat(count) {
+                            spawnOne(emitter)
+                        }
+
+                        emitter.lastBurstTime = 0f
                     }
+
                     ParticleEffect.RateMode.STEADY -> {
-                        val burst = effect.spawnRate.toInt().coerceIn(1, 8)
-                        repeat(burst) { spawnOne(em) }
+                        val burst = effect.spawnRate
+                            .toInt()
+                            .coerceIn(1, 8)
+
+                        repeat(burst) {
+                            spawnOne(emitter)
+                        }
                     }
                 }
-                emitters.add(em)
+
+                emitters.add(emitter)
+
                 net.foxmediax.scriptfx.scriptengine.ScriptFXLog.info(
-                    "particle_play: ${effect.identifier} particles=${em.particles.size}"
+                    "particle_play: ${project}/${effect.identifier} " +
+                            "particles=${emitter.particles.size}"
                 )
             }
+
             ParticlePayload.ATTACH -> {
                 ParticleRegistry.reload()
-                val effect = ParticleRegistry.get(payload.effectId) ?: return
+
+                val entry = ParticleRegistry.getEntry(
+                    payload.projectName,
+                    payload.effectId
+                ) ?: return
+
+                val effect = entry.effect
+                val project = entry.project
                 val npcId = payload.targetNpcId
-                emitters.removeAll {
-                    it.followNpcId == npcId && it.effect.identifier == effect.identifier
+
+                emitters.removeAll { emitter ->
+                    emitter.projectName == project &&
+                            emitter.followNpcId == npcId &&
+                            emitter.effect.identifier == effect.identifier
                 }
-                val npc = findNpc(npcId)
-                val em = ActiveEmitter(
+
+                val npc = findNpc(npcId, project)
+
+                val emitter = ActiveEmitter(
                     effect = effect,
                     originX = (npc?.x ?: 0.0) + payload.x,
                     originY = (npc?.y ?: 0.0) + payload.y,
@@ -417,34 +489,75 @@ object ParticleRuntime {
                     followNpcId = npcId,
                     offsetX = payload.x,
                     offsetY = payload.y,
-                    offsetZ = payload.z
+                    offsetZ = payload.z,
+                    projectName = project
                 )
+
                 if (effect.rateMode == ParticleEffect.RateMode.INSTANT) {
-                    val count = effect.spawnRate.toInt().coerceIn(1, effect.maxParticles)
-                    repeat(count) { spawnOne(em) }
-                    em.lastBurstTime = 0f
+                    val count = effect.spawnRate
+                        .toInt()
+                        .coerceIn(1, effect.maxParticles)
+
+                    repeat(count) {
+                        spawnOne(emitter)
+                    }
+
+                    emitter.lastBurstTime = 0f
                 }
-                emitters.add(em)
+
+                emitters.add(emitter)
             }
+
             ParticlePayload.DETACH -> {
                 val npcId = payload.targetNpcId
-                if (payload.effectId.isBlank()) {
-                    emitters.removeAll { it.followNpcId == npcId }
+                val project = payload.projectName
+                    .takeIf { it.isNotBlank() }
+
+                emitters.removeAll { emitter ->
+                    matchesParticleProject(
+                        emitterProjectName = emitter.projectName,
+                        projectName = project
+                    ) &&
+                            emitter.followNpcId == npcId &&
+                            (
+                                    payload.effectId.isBlank() ||
+                                            emitter.effect.identifier == payload.effectId ||
+                                            emitter.effect.identifier.substringAfter(':') ==
+                                            payload.effectId
+                                    )
+                }
+            }
+
+            ParticlePayload.STOP -> {
+                val project = payload.projectName
+                    .takeIf { it.isNotBlank() }
+
+                emitters.removeAll { emitter ->
+                    matchesParticleProject(
+                        emitterProjectName = emitter.projectName,
+                        projectName = project
+                    ) &&
+                            (
+                                    emitter.effect.identifier == payload.effectId ||
+                                            emitter.effect.identifier.substringAfter(':') ==
+                                            payload.effectId
+                                    )
+                }
+            }
+
+            ParticlePayload.STOP_ALL -> {
+                val project = payload.projectName
+                    .takeIf { it.isNotBlank() }
+
+                if (project == null) {
+                    emitters.clear()
                 } else {
-                    emitters.removeAll {
-                        it.followNpcId == npcId &&
-                                (it.effect.identifier == payload.effectId ||
-                                        it.effect.identifier.substringAfter(':') == payload.effectId)
+                    emitters.removeAll { emitter ->
+                        emitter.projectName == project
                     }
                 }
             }
-            ParticlePayload.STOP -> {
-                emitters.removeAll {
-                    it.effect.identifier == payload.effectId ||
-                            it.effect.identifier.substringAfter(':') == payload.effectId
-                }
-            }
-            ParticlePayload.STOP_ALL -> emitters.clear()
         }
     }
+
 }
