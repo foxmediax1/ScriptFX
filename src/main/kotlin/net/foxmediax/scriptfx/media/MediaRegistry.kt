@@ -1,9 +1,9 @@
-
 package net.foxmediax.scriptfx.media
 
 import net.fabricmc.loader.api.FabricLoader
 import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 data class SoundEntry(
     val id: String,
@@ -38,7 +38,7 @@ object MediaRegistry {
      * reload() не очищает этот кэш.
      */
     private val cacheSounds =
-        linkedMapOf<MediaRegistryKey, SoundEntry>()
+        ConcurrentHashMap<MediaRegistryKey, SoundEntry>()
 
     private val videos =
         linkedMapOf<MediaRegistryKey, VideoMeta>()
@@ -234,6 +234,33 @@ object MediaRegistry {
                 compareBy<VideoMeta> { it.project }
                     .thenBy { it.id }
             )
+
+    /**
+     * Удаляет кэш извлечённого аудио только указанного проекта.
+     *
+     * При следующем декодировании MP4 аудио будет зарегистрировано заново.
+     */
+    fun clearCacheSounds(projectName: String): Int {
+        val project = projectName.trim()
+        if (project.isEmpty()) return 0
+
+        val keys = cacheSounds.keys.filter {
+            it.projectName == project
+        }
+
+        keys.forEach { key ->
+            cacheSounds.remove(key)
+        }
+
+        if (keys.isNotEmpty()) {
+            ScriptFXLog.info(
+                "MediaRegistry: cleared ${keys.size} cached sound(s) " +
+                        "for project '$project'"
+            )
+        }
+
+        return keys.size
+    }
 
     fun registerCacheSound(
         id: String,
