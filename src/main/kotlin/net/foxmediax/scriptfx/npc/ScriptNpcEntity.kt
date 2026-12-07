@@ -35,8 +35,18 @@ class ScriptNpcEntity(
         GeckoLibUtil.createInstanceCache(this)
 
     var npcId: String = ""
+
+    /**
+     * Проект, из которого был загружен NPC.
+     * Пустое значение сохраняет совместимость со старыми NPC.
+     */
+    var projectName: String = ""
+
     var modelPath: String = "scriptfx:female_models"
-    var texturePath: String = "scriptfx:textures/npc/temple_female_skin.png"
+
+    var texturePath: String =
+        "scriptfx:textures/npc/temple_female_skin.png"
+
     var animationPath: String = "scriptfx:female_models"
 
     @Volatile
@@ -45,22 +55,58 @@ class ScriptNpcEntity(
     companion object {
 
         val DATA_ANIM: EntityDataAccessor<String> =
-            SynchedEntityData.defineId(ScriptNpcEntity::class.java, EntityDataSerializers.STRING)
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.STRING
+            )
+
         val DATA_INVULN: EntityDataAccessor<Boolean> =
-            SynchedEntityData.defineId(ScriptNpcEntity::class.java, EntityDataSerializers.BOOLEAN)
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.BOOLEAN
+            )
+
         val DATA_LOOK: EntityDataAccessor<Boolean> =
-            SynchedEntityData.defineId(ScriptNpcEntity::class.java, EntityDataSerializers.BOOLEAN)
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.BOOLEAN
+            )
+
         val DATA_MODE: EntityDataAccessor<String> =
-            SynchedEntityData.defineId(ScriptNpcEntity::class.java, EntityDataSerializers.STRING)
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.STRING
+            )
 
         val DATA_NPC_ID: EntityDataAccessor<String> =
-            SynchedEntityData.defineId(ScriptNpcEntity::class.java, EntityDataSerializers.STRING)
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.STRING
+            )
+
+        val DATA_PROJECT: EntityDataAccessor<String> =
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.STRING
+            )
+
         val DATA_MODEL: EntityDataAccessor<String> =
-            SynchedEntityData.defineId(ScriptNpcEntity::class.java, EntityDataSerializers.STRING)
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.STRING
+            )
+
         val DATA_TEXTURE: EntityDataAccessor<String> =
-            SynchedEntityData.defineId(ScriptNpcEntity::class.java, EntityDataSerializers.STRING)
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.STRING
+            )
+
         val DATA_ANIM_PATH: EntityDataAccessor<String> =
-            SynchedEntityData.defineId(ScriptNpcEntity::class.java, EntityDataSerializers.STRING)
+            SynchedEntityData.defineId(
+                ScriptNpcEntity::class.java,
+                EntityDataSerializers.STRING
+            )
 
         fun createAttributes(): AttributeSupplier.Builder =
             createMobAttributes()
@@ -69,40 +115,92 @@ class ScriptNpcEntity(
                 .add(Attributes.FOLLOW_RANGE, 16.0)
 
         private val KNOWN_ANIMS = setOf(
-            "idle", "running", "sprinting", "crouching_idle", "crouching",
-            "swipe", "jump", "land", "stun1", "stun1_idle", "stun1_gettingUp",
-            "lying_idle", "lying_running"
+            "idle",
+            "running",
+            "sprinting",
+            "crouching_idle",
+            "crouching",
+            "swipe",
+            "jump",
+            "land",
+            "stun1",
+            "stun1_idle",
+            "stun1_gettingUp",
+            "lying_idle",
+            "lying_running"
         )
 
-        fun sanitizeAnim(name: String, isCustomModel: Boolean = false): String {
-            val normalized = name.ifBlank { "idle" }
-            if (isCustomModel) return normalized
-            return if (normalized in KNOWN_ANIMS) normalized else "idle"
+        fun sanitizeAnim(
+            name: String,
+            isCustomModel: Boolean = false
+        ): String {
+            val normalized = name.ifBlank {
+                "idle"
+            }
+
+            if (isCustomModel) {
+                return normalized
+            }
+
+            return if (normalized in KNOWN_ANIMS) {
+                normalized
+            } else {
+                "idle"
+            }
         }
     }
 
-    @Volatile var walkTargetX: Double? = null
-    @Volatile var walkTargetY: Double? = null
-    @Volatile var walkTargetZ: Double? = null
-    @Volatile var walkSpeed: Float = 0.25f
-    @Volatile var walkAnimName: String = "running"
-    @Volatile var idleAnimName: String = "idle"
+    @Volatile
+    var walkTargetX: Double? = null
 
-    override fun defineSynchedData(builder: SynchedEntityData.Builder) {
+    @Volatile
+    var walkTargetY: Double? = null
+
+    @Volatile
+    var walkTargetZ: Double? = null
+
+    @Volatile
+    var walkSpeed: Float = 0.25f
+
+    @Volatile
+    var walkAnimName: String = "running"
+
+    @Volatile
+    var idleAnimName: String = "idle"
+
+    override fun defineSynchedData(
+        builder: SynchedEntityData.Builder
+    ) {
         super.defineSynchedData(builder)
+
         builder.define(DATA_ANIM, "idle")
         builder.define(DATA_INVULN, false)
         builder.define(DATA_LOOK, true)
         builder.define(DATA_MODE, NpcMode.INTERACT.id)
+
         builder.define(DATA_NPC_ID, "")
+        builder.define(DATA_PROJECT, "")
         builder.define(DATA_MODEL, "scriptfx:female_models")
-        builder.define(DATA_TEXTURE, "scriptfx:textures/npc/temple_female_skin.png")
+
+        builder.define(
+            DATA_TEXTURE,
+            "scriptfx:textures/npc/temple_female_skin.png"
+        )
+
         builder.define(DATA_ANIM_PATH, "scriptfx:female_models")
     }
 
+    /**
+     * Считывает актуальные пути и принадлежность проекту
+     * на клиенте из SynchedEntityData.
+     */
     fun syncPathsFromData() {
-        if (!level().isClientSide) return
+        if (!level().isClientSide) {
+            return
+        }
+
         npcId = entityData.get(DATA_NPC_ID)
+        projectName = entityData.get(DATA_PROJECT)
         modelPath = entityData.get(DATA_MODEL)
         texturePath = entityData.get(DATA_TEXTURE)
         animationPath = entityData.get(DATA_ANIM_PATH)
@@ -110,30 +208,55 @@ class ScriptNpcEntity(
 
     fun applyNpcId(id: String) {
         npcId = id
-        if (!level().isClientSide) entityData.set(DATA_NPC_ID, id)
+
+        if (!level().isClientSide) {
+            entityData.set(DATA_NPC_ID, id)
+        }
     }
 
-    fun applyModelPath(v: String) {
-        modelPath = v
-        if (!level().isClientSide) entityData.set(DATA_MODEL, v)
+    fun applyProjectName(value: String) {
+        projectName = value
+
+        if (!level().isClientSide) {
+            entityData.set(DATA_PROJECT, value)
+        }
     }
 
-    fun applyTexturePath(v: String) {
-        texturePath = v
-        if (!level().isClientSide) entityData.set(DATA_TEXTURE, v)
+    fun applyModelPath(value: String) {
+        modelPath = value
+
+        if (!level().isClientSide) {
+            entityData.set(DATA_MODEL, value)
+        }
     }
 
-    fun applyAnimationPath(v: String) {
-        animationPath = v
-        if (!level().isClientSide) entityData.set(DATA_ANIM_PATH, v)
+    fun applyTexturePath(value: String) {
+        texturePath = value
+
+        if (!level().isClientSide) {
+            entityData.set(DATA_TEXTURE, value)
+        }
+    }
+
+    fun applyAnimationPath(value: String) {
+        animationPath = value
+
+        if (!level().isClientSide) {
+            entityData.set(DATA_ANIM_PATH, value)
+        }
     }
 
     fun setAnim(name: String) {
         val isCustom = NpcCustoms.isCustoms(modelPath)
-        entityData.set(DATA_ANIM, sanitizeAnim(name, isCustom))
+
+        entityData.set(
+            DATA_ANIM,
+            sanitizeAnim(name, isCustom)
+        )
     }
 
-    fun currentAnim(): String = entityData.get(DATA_ANIM)
+    fun currentAnim(): String =
+        entityData.get(DATA_ANIM)
 
     fun setInvulnerableFlag(value: Boolean) {
         entityData.set(DATA_INVULN, value)
@@ -144,39 +267,69 @@ class ScriptNpcEntity(
         entityData.set(DATA_LOOK, value)
     }
 
-    override fun isInvulnerableTo(level: ServerLevel, source: DamageSource): Boolean =
-        entityData.get(DATA_INVULN) || super.isInvulnerableTo(level, source)
+    override fun isInvulnerableTo(
+        level: ServerLevel,
+        source: DamageSource
+    ): Boolean =
+        entityData.get(DATA_INVULN) ||
+                super.isInvulnerableTo(level, source)
 
     override fun tick() {
         super.tick()
-        if (level().isClientSide) return
+
+        if (level().isClientSide) {
+            return
+        }
 
         val tx = walkTargetX
         val ty = walkTargetY
         val tz = walkTargetZ
+
         if (tx != null && ty != null && tz != null) {
             val dx = tx - x
             val dy = ty - y
             val dz = tz - z
-            val dist = sqrt(dx * dx + dy * dy + dz * dz)
+
+            val dist = sqrt(
+                dx * dx +
+                        dy * dy +
+                        dz * dz
+            )
+
             if (dist < 0.35) {
                 setPos(tx, ty, tz)
                 stopWalk(restoreIdle = true)
             } else {
-                val sp = walkSpeed.toDouble()
-                setPos(x + dx / dist * sp, y + dy / dist * sp, z + dz / dist * sp)
-                val yaw = Math.toDegrees(kotlin.math.atan2(-dx, dz)).toFloat()
+                val speed = walkSpeed.toDouble()
+
+                setPos(
+                    x + dx / dist * speed,
+                    y + dy / dist * speed,
+                    z + dz / dist * speed
+                )
+
+                val yaw = Math.toDegrees(
+                    kotlin.math.atan2(-dx, dz)
+                ).toFloat()
+
                 yRot = yaw
                 yBodyRot = yaw
                 yHeadRot = yaw
-                if (currentAnim() != walkAnimName) setAnim(walkAnimName)
+
+                if (currentAnim() != walkAnimName) {
+                    setAnim(walkAnimName)
+                }
             }
+
             return
         }
 
         val focusId = dialogFocus
+
         if (focusId != null) {
-            val player = (level() as ServerLevel).getPlayerByUUID(focusId)
+            val player = (level() as ServerLevel)
+                .getPlayerByUUID(focusId)
+
             if (player != null) {
                 lookAt(player, 45f, 45f)
                 yHeadRot = yRot
@@ -186,46 +339,97 @@ class ScriptNpcEntity(
         }
 
         if (entityData.get(DATA_LOOK)) {
-            val player = level().getNearestPlayer(this, 12.0) ?: return
+            val player = level().getNearestPlayer(this, 12.0)
+                ?: return
+
             lookAt(player, 30f, 30f)
         }
     }
 
-    override fun registerControllers(controllers: AnimatableManager.ControllerRegistrar) {
+    override fun registerControllers(
+        controllers: AnimatableManager.ControllerRegistrar
+    ) {
         controllers.add(
-            AnimationController("main") { state: AnimationTest<ScriptNpcEntity> ->
-                state.setAndContinue(RawAnimation.begin().thenLoop(currentAnim()))
+            AnimationController("main") {
+                    state: AnimationTest<ScriptNpcEntity> ->
+
+                state.setAndContinue(
+                    RawAnimation.begin().thenLoop(currentAnim())
+                )
             }
         )
     }
 
-    override fun getAnimatableInstanceCache(): AnimatableInstanceCache = cache
+    override fun getAnimatableInstanceCache(): AnimatableInstanceCache =
+        cache
 
-    override fun addAdditionalSaveData(output: ValueOutput) {
+    override fun addAdditionalSaveData(
+        output: ValueOutput
+    ) {
         super.addAdditionalSaveData(output)
+
         output.putString("NpcId", npcId)
+        output.putString("Project", projectName)
         output.putString("Model", modelPath)
         output.putString("Texture", texturePath)
         output.putString("AnimationFile", animationPath)
         output.putString("Anim", currentAnim())
-        output.putBoolean("Invuln", entityData.get(DATA_INVULN))
-        output.putBoolean("Look", entityData.get(DATA_LOOK))
-        output.putString("Mode", entityData.get(DATA_MODE))
+
+        output.putBoolean(
+            "Invuln",
+            entityData.get(DATA_INVULN)
+        )
+
+        output.putBoolean(
+            "Look",
+            entityData.get(DATA_LOOK)
+        )
+
+        output.putString(
+            "Mode",
+            entityData.get(DATA_MODE)
+        )
     }
 
-    override fun readAdditionalSaveData(input: ValueInput) {
+    override fun readAdditionalSaveData(
+        input: ValueInput
+    ) {
         super.readAdditionalSaveData(input)
+
         npcId = input.getStringOr("NpcId", "")
+        projectName = input.getStringOr("Project", "")
         modelPath = input.getStringOr("Model", modelPath)
         texturePath = input.getStringOr("Texture", texturePath)
-        animationPath = input.getStringOr("AnimationFile", animationPath)
-        setAnim(input.getStringOr("Anim", "idle"))
-        setInvulnerableFlag(input.getBooleanOr("Invuln", false))
-        setLookAtPlayer(input.getBooleanOr("Look", true))
-        setMode(NpcMode.from(input.getStringOr("Mode", NpcMode.INTERACT.id)))
+
+        animationPath = input.getStringOr(
+            "AnimationFile",
+            animationPath
+        )
+
+        setAnim(
+            input.getStringOr("Anim", "idle")
+        )
+
+        setInvulnerableFlag(
+            input.getBooleanOr("Invuln", false)
+        )
+
+        setLookAtPlayer(
+            input.getBooleanOr("Look", true)
+        )
+
+        setMode(
+            NpcMode.from(
+                input.getStringOr(
+                    "Mode",
+                    NpcMode.INTERACT.id
+                )
+            )
+        )
 
         if (!level().isClientSide) {
             entityData.set(DATA_NPC_ID, npcId)
+            entityData.set(DATA_PROJECT, projectName)
             entityData.set(DATA_MODEL, modelPath)
             entityData.set(DATA_TEXTURE, texturePath)
             entityData.set(DATA_ANIM_PATH, animationPath)
@@ -233,7 +437,9 @@ class ScriptNpcEntity(
     }
 
     override fun getTypeName(): Component =
-        customName ?: Component.literal(npcId.ifBlank { "NPC" })
+        customName ?: Component.literal(
+            npcId.ifBlank { "NPC" }
+        )
 
     fun setMode(mode: NpcMode) {
         entityData.set(DATA_MODE, mode.id)
@@ -242,44 +448,90 @@ class ScriptNpcEntity(
     fun currentMode(): NpcMode =
         NpcMode.from(entityData.get(DATA_MODE))
 
-    fun startWalk(x: Double, y: Double, z: Double, speed: Float = 0.25f, anim: String = "running") {
+    fun startWalk(
+        x: Double,
+        y: Double,
+        z: Double,
+        speed: Float = 0.25f,
+        anim: String = "running"
+    ) {
         walkTargetX = x
         walkTargetY = y
         walkTargetZ = z
         walkSpeed = speed.coerceIn(0.05f, 1.5f)
         walkAnimName = anim.ifBlank { "running" }
+
         setAnim(walkAnimName)
         dialogFocus = null
     }
 
-    fun stopWalk(restoreIdle: Boolean = true) {
+    fun stopWalk(
+        restoreIdle: Boolean = true
+    ) {
         walkTargetX = null
         walkTargetY = null
         walkTargetZ = null
+
         deltaMovement = net.minecraft.world.phys.Vec3.ZERO
-        if (restoreIdle) setAnim(idleAnimName)
+
+        if (restoreIdle) {
+            setAnim(idleAnimName)
+        }
     }
 
     fun setHeldItem(stack: ItemStack) {
-        setItemInHand(InteractionHand.MAIN_HAND, stack)
-        setDropChance(net.minecraft.world.entity.EquipmentSlot.MAINHAND, 0f)
+        setItemInHand(
+            InteractionHand.MAIN_HAND,
+            stack
+        )
+
+        setDropChance(
+            net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+            0f
+        )
     }
 
     fun clearHeldItem() {
-        setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY)
+        setItemInHand(
+            InteractionHand.MAIN_HAND,
+            ItemStack.EMPTY
+        )
     }
 
-    fun dropItems(stack: ItemStack, count: Int) {
-        if (count <= 0 || stack.isEmpty) return
-        val level = level()
-        if (level.isClientSide) return
+    fun dropItems(
+        stack: ItemStack,
+        count: Int
+    ) {
+        if (count <= 0 || stack.isEmpty) {
+            return
+        }
+
+        val currentLevel = level()
+
+        if (currentLevel.isClientSide) {
+            return
+        }
+
         var left = count.coerceIn(0, 100)
+
         while (left > 0) {
             val take = left.coerceAtMost(stack.maxStackSize)
-            val drop = stack.copy().also { it.count = take }
-            val item = ItemEntity(level, x, y + 0.5, z, drop)
+
+            val drop = stack.copy().also {
+                it.count = take
+            }
+
+            val item = ItemEntity(
+                currentLevel,
+                x,
+                y + 0.5,
+                z,
+                drop
+            )
+
             item.setDefaultPickUpDelay()
-            level.addFreshEntity(item)
+            currentLevel.addFreshEntity(item)
+
             left -= take
         }
     }
