@@ -80,7 +80,8 @@ object ScriptFXClient : ClientModInitializer {
                 payload.effectId,
                 payload.ticks,
                 payload.p0,
-                payload.p1
+                payload.p1,
+                payload.projectName
             )
         }
 
@@ -163,6 +164,7 @@ object ScriptFXClient : ClientModInitializer {
 
         ClientPlayConnectionEvents.DISCONNECT.register { _, _ ->
             CenterMessageOverlay.clear()
+            VfxBridge.clear()
             CameraOverlay.clear()
             CutsceneClient.clear()
             QuestClient.clear()
@@ -189,6 +191,7 @@ object ScriptFXClient : ClientModInitializer {
             NpcInteractClient.tick()
             NpcDialogClient.tick()
             HudRuntime.tick()
+            VfxBridge.tick()
 
             while (ScriptFXKeybinds.openControlPanel.consumeClick()) {
                 val player = client.player ?: continue
