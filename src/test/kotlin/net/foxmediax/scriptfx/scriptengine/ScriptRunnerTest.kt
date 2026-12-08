@@ -171,4 +171,95 @@ class ScriptRunnerTest {
         assertEquals(listOf("wait", "after"), h.executed)
         assertTrue(h.runner.finished)
     }
+
+
+    @Test
+    fun `stop invokes WaitUntil cancellation callback exactly once`() {
+        var cancelCalls = 0
+
+        val runner = ScriptRunner(
+            commands = listOf(cmd("wait")),
+            scriptName = "cancel-test",
+            executor = {
+                CommandResult.WaitUntil(
+                    predicate = { false },
+                    onCancel = { cancelCalls++ }
+                )
+            },
+            lookup = { null }
+        )
+
+        runner.tick(1)
+
+        assertFalse(runner.finished)
+        assertEquals(0, cancelCalls)
+
+        runner.stop("test")
+
+        assertTrue(runner.finished)
+        assertEquals(1, cancelCalls)
+
+        runner.stop("second stop")
+
+        assertEquals(1, cancelCalls)
+    }
+
+    @Test
+    fun `completed WaitUntil does not invoke cancellation callback`() {
+        var cancelCalls = 0
+
+        val runner = ScriptRunner(
+            commands = listOf(cmd("wait"), cmd("after")),
+            scriptName = "complete-test",
+            executor = {
+                if (it.name == "wait") {
+                    CommandResult.WaitUntil(
+                        predicate = { true },
+                        onCancel = { cancelCalls++ }
+                    )
+                } else {
+                    CommandResult.Continue
+                }
+            },
+            lookup = { null }
+        )
+
+        runner.tick(1)
+
+        assertFalse(runner.finished)
+
+        runner.tick(2)
+
+        assertTrue(runner.finished)
+        assertEquals(0, cancelCalls)
+    }
+
+    @Test
+    fun `exception in WaitUntil invokes cancellation callback`() {
+        var cancelCalls = 0
+
+        val runner = ScriptRunner(
+            commands = listOf(cmd("wait")),
+            scriptName = "exception-test",
+            executor = {
+                CommandResult.WaitUntil(
+                    predicate = {
+                        throw IllegalStateException("test failure")
+                    },
+                    onCancel = { cancelCalls++ }
+                )
+            },
+            lookup = { null }
+        )
+
+        runner.tick(1)
+
+        assertFalse(runner.finished)
+
+        runner.tick(2)
+
+        assertTrue(runner.finished)
+        assertEquals(1, cancelCalls)
+    }
+
 }
