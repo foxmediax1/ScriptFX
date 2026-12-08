@@ -507,6 +507,14 @@ object ScriptFXServer : ModInitializer {
 
         entities.forEach { entity ->
             NpcManager.cancelDialogForEntity(entity)
+
+            NpcPersistentIndex.removeIfMatches(
+                server,
+                entity.projectName.trim(),
+                entity.npcId.trim(),
+                entity.uuid
+            )
+
             entity.discard()
         }
 
