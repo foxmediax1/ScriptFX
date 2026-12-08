@@ -36,10 +36,10 @@ import net.minecraft.commands.Commands
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
-import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.permissions.Permissions
 import net.minecraft.world.InteractionResult
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents
 
 object ScriptFXServer : ModInitializer {
 
@@ -52,6 +52,12 @@ object ScriptFXServer : ModInitializer {
         registerCommands()
 
         ProjectSyncServer.install()
+
+        ServerEntityEvents.ENTITY_LOAD.register { entity, _ ->
+            if (entity is ScriptNpcEntity) {
+                NpcManager.restoreRuntimeState(entity)
+            }
+        }
 
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
             cachedServer = server
@@ -220,8 +226,16 @@ object ScriptFXServer : ModInitializer {
             projectFilesWatcher?.close()
             projectFilesWatcher = null
 
+            // Завершаем ожидающие сценарии и освобождаем их ресурсы.
+            ScriptManager.stopAllScripts("остановка сервера")
+
             CutsceneManager.endAll(server)
             MediaCommands.onServerStopping()
+
+            // Статическая runtime-карта не должна переходить
+            // из одного мира в другой в том же процессе JVM.
+            NpcRuntime.clear()
+
             StatesManager.save()
 
             if (cachedServer === server) {
