@@ -123,6 +123,18 @@ object ScriptFXServer : ModInitializer {
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
             CutsceneManager.endFor(handler.player)
+            NpcDialogWait.clearPlayer(handler.player.uuid)
+
+            cachedServer?.allLevels?.forEach { level ->
+                level.getAllEntities()
+                    .filterIsInstance<ScriptNpcEntity>()
+                    .forEach { npc ->
+                        if (npc.dialogFocus == handler.player.uuid) {
+                            npc.dialogFocus = null
+                        }
+                    }
+            }
+
             TriggerManager.onPlayerLeave(handler.player.uuid)
             QuestManager.onLeave(handler.player.uuid)
             MediaCommands.onPlayerLeave(handler.player)
@@ -179,6 +191,7 @@ object ScriptFXServer : ModInitializer {
         ) { payload, context ->
             NpcDialogWait.notifyChoice(
                 context.player().uuid,
+                payload.sessionId,
                 payload.button
             )
         }
