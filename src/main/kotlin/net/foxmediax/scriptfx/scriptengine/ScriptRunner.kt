@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.scriptengine
 
 class ScriptRunner(
@@ -11,6 +12,7 @@ class ScriptRunner(
     private var index = 0
     private var waitUntilTick = 0L
     private var waitUntilPred: (() -> Boolean)? = null
+    private var waitUntilOnCancel: (() -> Unit)? = null
 
     var finished = false
         private set
@@ -24,6 +26,32 @@ class ScriptRunner(
         ScriptFXLog.info("Скрипт '$scriptName' запущен")
     }
 
+    /**
+     * Освобождает ресурсы текущего ожидания.
+     *
+     * Callback извлекается до вызова, чтобы исключить
+     * повторное выполнение при повторной остановке.
+     */
+    private fun cancelPendingWait() {
+        val callback = waitUntilOnCancel
+
+        waitUntilOnCancel = null
+        waitUntilPred = null
+
+        if (callback == null) {
+            return
+        }
+
+        try {
+            callback()
+        } catch (error: Exception) {
+            ScriptFXLog.error(
+                "Ошибка очистки ожидания в '$scriptName'",
+                error
+            )
+        }
+    }
+
     fun stop(
         reason: String = "командой stop_script"
     ) {
@@ -32,7 +60,9 @@ class ScriptRunner(
         }
 
         finished = true
-        waitUntilPred = null
+
+        cancelPendingWait()
+
         skipDepth = 0
 
         ScriptFXLog.info(
@@ -54,11 +84,15 @@ class ScriptRunner(
                             "считаем условие выполненным",
                     error
                 )
+
+                cancelPendingWait()
                 true
             }
 
             if (done) {
+                // Штатное завершение: onCancel не вызываем.
                 waitUntilPred = null
+                waitUntilOnCancel = null
             } else {
                 return
             }
@@ -85,6 +119,7 @@ class ScriptRunner(
                             "(строка ${command.lineNumber})",
                     error
                 )
+
                 CommandResult.Continue
             }
 
@@ -102,6 +137,7 @@ class ScriptRunner(
 
                 is CommandResult.WaitUntil -> {
                     waitUntilPred = result.predicate
+                    waitUntilOnCancel = result.onCancel
                     return
                 }
 
@@ -111,6 +147,7 @@ class ScriptRunner(
                 }
 
                 CommandResult.Stop -> {
+                    cancelPendingWait()
                     finished = true
 
                     ScriptFXLog.info(
@@ -129,6 +166,7 @@ class ScriptRunner(
                                     "не найден — '$scriptName' завершён"
                         )
 
+                        cancelPendingWait()
                         finished = true
                         return
                     }
@@ -138,7 +176,6 @@ class ScriptRunner(
                     index = 0
                     skipDepth = 0
 
-                    // Обновляем projectName контекста скрипта.
                     onScriptChanged(result.scriptName)
 
                     ScriptFXLog.info(
