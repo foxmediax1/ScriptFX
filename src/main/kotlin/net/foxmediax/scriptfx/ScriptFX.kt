@@ -24,6 +24,7 @@ import net.foxmediax.scriptfx.network.ScriptMessagePayload
 import net.foxmediax.scriptfx.network.VfxPayload
 import net.foxmediax.scriptfx.npc.NpcEntities
 import org.slf4j.LoggerFactory
+import net.foxmediax.scriptfx.network.NpcDialogCancelPayload
 
 object ScriptFX : ModInitializer {
 
@@ -61,6 +62,11 @@ object ScriptFX : ModInitializer {
 		PayloadTypeRegistry.clientboundPlay().register(
 			NpcDialogOpenPayload.TYPE,
 			NpcDialogOpenPayload.CODEC
+		)
+
+		PayloadTypeRegistry.clientboundPlay().register(
+			NpcDialogCancelPayload.TYPE,
+			NpcDialogCancelPayload.CODEC
 		)
 
 		PayloadTypeRegistry.clientboundPlay().register(
