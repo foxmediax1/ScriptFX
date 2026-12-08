@@ -608,13 +608,15 @@ object NpcCommands {
     }
 
 
+
     private fun findNpc(
         level: ServerLevel,
         id: String,
         projectName: String? = null
     ): ScriptNpcEntity? {
         val scopedProject = projectName
-            ?.takeIf { it.isNotBlank() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
         val state = if (scopedProject != null) {
             NpcRuntime.get(scopedProject, id)
@@ -622,12 +624,22 @@ object NpcCommands {
             NpcRuntime.get(id)
         }
 
-        val entityFromState = state?.let {
-            level.getEntity(it.entityUuid) as? ScriptNpcEntity
+        val serverLevels = level.server.allLevels
+
+        // Сначала используем точную runtime-запись.
+        val entityFromState = state?.let { runtimeState ->
+            serverLevels
+                .asSequence()
+                .mapNotNull { currentLevel ->
+                    currentLevel.getEntity(runtimeState.entityUuid)
+                            as? ScriptNpcEntity
+                }
+                .firstOrNull()
         }
 
         if (
             entityFromState != null &&
+            entityFromState.npcId == id &&
             (
                     scopedProject == null ||
                             entityFromState.projectName == scopedProject ||
@@ -637,21 +649,29 @@ object NpcCommands {
             return entityFromState
         }
 
-        val candidates = level.getAllEntities()
+        val expectedProject = scopedProject
+            ?: state?.projectName?.takeIf { it.isNotEmpty() }
+
+        // Поиск по ID с защитой от неоднозначных совпадений.
+        val candidates = serverLevels
+            .asSequence()
+            .flatMap { currentLevel ->
+                currentLevel.getAllEntities().asSequence()
+            }
             .filterIsInstance<ScriptNpcEntity>()
-            .filter {
-                it.npcId == id &&
+            .filter { entity ->
+                entity.npcId == id &&
                         (
-                                scopedProject == null ||
-                                        it.projectName == scopedProject ||
-                                        it.projectName.isBlank()
+                                expectedProject == null ||
+                                        entity.projectName == expectedProject ||
+                                        entity.projectName.isBlank()
                                 )
             }
             .toList()
 
-        // Не выбираем случайного NPC, если ID неоднозначен.
         return candidates.singleOrNull()
     }
+
 
 
     private fun facePoint(entity: ScriptNpcEntity, x: Double, y: Double, z: Double) {
