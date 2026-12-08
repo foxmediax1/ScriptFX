@@ -84,6 +84,20 @@ object NpcRuntime {
     fun removeAll(id: String): List<NpcRuntimeState> =
         index.removeAll(id)
 
+    /**
+     * Удаляет runtime-запись только при совпадении UUID сущности.
+     *
+     * Если старый NPC умирает после появления новой сущности
+     * с тем же ID, состояние новой сущности сохраняется.
+     */
+    internal fun removeIfEntityMatches(
+        id: String,
+        entityUuid: UUID
+    ): Boolean =
+        index.removeMatching(id) {
+            it.entityUuid == entityUuid
+        } != null
+
     internal fun all(): Map<NpcRuntimeKey, NpcRuntimeState> =
         index.snapshot()
 
