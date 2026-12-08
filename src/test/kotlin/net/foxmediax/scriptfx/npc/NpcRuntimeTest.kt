@@ -343,4 +343,32 @@ class NpcRuntimeTest {
             )
         }
 
+    @Test
+    fun `put if absent preserves existing runtime entity`() =
+        withCleanRuntime {
+            val active = createState("market")
+            val loadedDuplicate = createState("market")
+
+            NpcRuntime.put(
+                "market",
+                "merchant",
+                active
+            )
+
+            val existing = NpcRuntime.putIfAbsent(
+                "market",
+                "merchant",
+                loadedDuplicate
+            )
+
+            assertSame(active, existing)
+            assertSame(
+                active,
+                NpcRuntime.get("market", "merchant")
+            )
+
+            assertFalse(
+                active.entityUuid == loadedDuplicate.entityUuid
+            )
+        }
 }
