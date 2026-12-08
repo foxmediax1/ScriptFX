@@ -1,10 +1,22 @@
+
 package net.foxmediax.scriptfx.npc
 
-import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
-import net.minecraft.server.level.ServerLevel
-import net.minecraft.world.entity.EntitySpawnReason
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking
 import net.foxmediax.scriptfx.network.NpcDialogCancelPayload
+import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
+import net.minecraft.server.MinecraftServer
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.entity.EntitySpawnReason
+import java.util.UUID
+
+data class NpcDespawnReport(
+    val removedEntities: Int,
+    val cleanedIndexRecords: Int,
+    val unresolvedRecords: Int
+) {
+    val hasChanges: Boolean
+        get() = removedEntities > 0 || cleanedIndexRecords > 0
+}
 
 object NpcManager {
 
@@ -14,7 +26,9 @@ object NpcManager {
      * Поиск выполняется по UUID, а не только по ID:
      * смерть старой сущности не удалит состояние новой.
      */
-    fun onEntityDeath(entity: ScriptNpcEntity): Boolean {
+    fun onEntityDeath(
+        entity: ScriptNpcEntity
+    ): Boolean {
         cancelDialogForEntity(entity)
 
         val id = entity.npcId.trim()
@@ -54,7 +68,9 @@ object NpcManager {
      * Повторная загрузка того же NPC безопасна:
      * существующая запись не перезаписывается.
      */
-    fun restoreRuntimeState(entity: ScriptNpcEntity): Boolean {
+    fun restoreRuntimeState(
+        entity: ScriptNpcEntity
+    ): Boolean {
         if (entity.level().isClientSide) {
             return false
         }
@@ -64,8 +80,6 @@ object NpcManager {
             return false
         }
 
-        // Сначала проверяем постоянный индекс.
-        // Чужой UUID не должен перезаписать уже зарегистрированного NPC.
         if (!NpcPersistentIndex.registerLoadedEntity(entity)) {
             return false
         }
@@ -174,8 +188,8 @@ object NpcManager {
 
         val (actualProject, definition) = found
 
-        // Дополнительная проверка уже загруженных сущностей.
-        // Она помогает восстановить runtime, если запись ещё отсутствует.
+        // Проверяем NPC в загруженных чанках.
+        // Старые NPC без projectName тоже считаются занявшими ID.
         val existingEntity = level.server.allLevels
             .asSequence()
             .flatMap { currentLevel ->
@@ -184,25 +198,44 @@ object NpcManager {
             .filterIsInstance<ScriptNpcEntity>()
             .firstOrNull { candidate ->
                 candidate.npcId == id &&
-                        candidate.projectName == actualProject
+                        (
+                                candidate.projectName == actualProject ||
+                                        candidate.projectName.isBlank()
+                                )
             }
 
         if (existingEntity != null) {
             restoreRuntimeState(existingEntity)
+
+            ScriptFXLog.warn(
+                "npc_spawn: NPC '$id' уже существует в загруженном мире " +
+                        "project=${existingEntity.projectName.ifBlank { "legacy" }}"
+            )
+            return false
         }
 
+        // Проверяем сначала проектную запись, затем старую глобальную.
         val persistentRecord = NpcPersistentIndex.find(
             level.server,
             actualProject,
             id
-        )
+        ) ?: if (actualProject.isNotBlank()) {
+            NpcPersistentIndex.find(
+                level.server,
+                "",
+                id
+            )
+        } else {
+            null
+        }
 
         if (persistentRecord != null) {
             ScriptFXLog.warn(
                 "npc_spawn: NPC '$id' уже зарегистрирован в сохранении мира " +
-                        "project='$actualProject', " +
+                        "project='${persistentRecord.projectName.ifBlank { "legacy" }}', " +
                         "uuid=${persistentRecord.entityUuid}, " +
-                        "dimension=${persistentRecord.dimension}. " +
+                        "dimension=${persistentRecord.dimension}, " +
+                        "chunk=${persistentRecord.chunkX},${persistentRecord.chunkZ}. " +
                         "Возможно, его чанк сейчас выгружен."
             )
             return false
@@ -263,7 +296,6 @@ object NpcManager {
         entity.health = definition.maxHealth
 
         // Сначала резервируем ID на диске, затем добавляем сущность.
-        // Так два сценария не смогут создать один ID в одном проекте.
         if (!NpcPersistentIndex.claim(level.server, entity)) {
             ScriptFXLog.warn(
                 "npc_spawn: не удалось зарезервировать ID '$id' " +
@@ -315,7 +347,9 @@ object NpcManager {
      * Завершает активные диалоги, связанные с конкретной сущностью NPC,
      * и отправляет клиентам адресную команду закрытия окна.
      */
-    fun cancelDialogForEntity(entity: ScriptNpcEntity) {
+    fun cancelDialogForEntity(
+        entity: ScriptNpcEntity
+    ) {
         val cancellations = NpcDialogWait.cancelForNpc(entity.uuid)
 
         if (cancellations.isEmpty()) {
@@ -353,13 +387,14 @@ object NpcManager {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
 
+        // Для совместимости со старыми NPC проверяем также пустой projectName.
         val state = if (scopedProject != null) {
             NpcRuntime.get(scopedProject, id)
+                ?: NpcRuntime.get("", id)
         } else {
             NpcRuntime.get(id)
         }
 
-        // NPC может находиться в любом измерении сервера.
         val serverLevels = level.server.allLevels
 
         val entityFromState = state?.let { runtimeState ->
@@ -373,7 +408,7 @@ object NpcManager {
         }
 
         val expectedProject = scopedProject
-            ?: state?.projectName?.takeIf { it.isNotEmpty() }
+            ?: state?.projectName
 
         val candidates = serverLevels
             .asSequence()
@@ -412,76 +447,299 @@ object NpcManager {
             return false
         }
 
-        val actualProject = entity?.projectName
-            ?.takeIf { it.isNotBlank() }
-            ?: scopedProject
-            ?: state?.projectName?.takeIf { it.isNotBlank() }
+        val persistentRecord = entity?.let { target ->
+            NpcPersistentIndex.findAll(
+                level.server,
+                id
+            ).firstOrNull {
+                it.entityUuid == target.uuid.toString()
+            }
+        }
 
-        val persistentProject = entity?.projectName
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: scopedProject
-            ?: state?.projectName.orEmpty()
+        val runtimeEntry = entity?.let { target ->
+            NpcRuntime.all().entries.firstOrNull {
+                it.value.entityUuid == target.uuid
+            }
+        }
+
+        // Пустая строка — самостоятельный ключ для старых NPC.
+        val actualProject = when {
+            entity != null && entity.projectName.isNotBlank() ->
+                entity.projectName.trim()
+
+            runtimeEntry != null ->
+                runtimeEntry.key.projectName
+
+            persistentRecord != null ->
+                persistentRecord.projectName
+
+            state != null ->
+                state.projectName
+
+            else ->
+                scopedProject.orEmpty()
+        }
+
+        val persistentProject = persistentRecord?.projectName
+            ?: actualProject
 
         val persistentUuid = entity?.uuid ?: state?.entityUuid
 
+        entity?.let(::cancelDialogForEntity)
+
+        // Сначала удаляем сущность, затем адресную запись.
+        entity?.discard()
+
         if (persistentUuid != null) {
-            NpcPersistentIndex.removeIfMatches(
+            val removed = NpcPersistentIndex.removeIfMatches(
                 level.server,
                 persistentProject,
                 id,
                 persistentUuid
             )
+
+            if (!removed && persistentRecord != null) {
+                ScriptFXLog.warn(
+                    "npc_despawn: не удалось обновить постоянный индекс " +
+                            "для NPC '$id' UUID=$persistentUuid"
+                )
+            }
         }
 
-        if (actualProject != null) {
-            NpcRuntime.remove(actualProject, id)
-        } else {
-            NpcRuntime.remove(id)
-        }
-
-        entity?.let(::cancelDialogForEntity)
-        entity?.discard()
+        NpcRuntime.remove(
+            actualProject,
+            id
+        )
 
         ScriptFXLog.info(
-            "NPC '$id' удалён project=${actualProject ?: "unknown"}"
+            "NPC '$id' удалён project=${actualProject.ifBlank { "legacy" }}"
         )
 
         return true
     }
 
+    /**
+     * Удаляет все NPC, включая сущности в выгруженных чанках.
+     */
+    fun despawnAllDetailed(
+        server: MinecraftServer
+    ): NpcDespawnReport =
+        despawnIndexed(server, null)
+
+    /**
+     * Совместимость со старым API.
+     */
     fun despawnAll(
-        server: net.minecraft.server.MinecraftServer
-    ): Int {
-        val entities = server.allLevels
-            .flatMap { level ->
-                level.getAllEntities()
-                    .filterIsInstance<ScriptNpcEntity>()
+        server: MinecraftServer
+    ): Int =
+        despawnAllDetailed(server).removedEntities
+
+    /**
+     * Административное удаление NPC с указанным ID
+     * во всех проектах и измерениях.
+     */
+    fun despawnById(
+        server: MinecraftServer,
+        npcId: String
+    ): NpcDespawnReport =
+        despawnIndexed(
+            server,
+            npcId.trim().takeIf { it.isNotEmpty() }
+        )
+
+    /**
+     * Удаляет NPC из загруженных сущностей и обрабатывает
+     * оставшиеся записи постоянного индекса.
+     *
+     * Выгруженные чанки загружаются по координатам из индекса.
+     */
+    private fun despawnIndexed(
+        server: MinecraftServer,
+        npcId: String?
+    ): NpcDespawnReport {
+        var removedEntities = 0
+        var cleanedIndexRecords = 0
+        var unresolvedRecords = 0
+
+        val processedUuids = mutableSetOf<String>()
+
+        // Сначала обрабатываем уже загруженные сущности.
+        val loadedEntities = server.allLevels
+            .asSequence()
+            .flatMap { currentLevel ->
+                currentLevel.getAllEntities().asSequence()
+            }
+            .filterIsInstance<ScriptNpcEntity>()
+            .filter { entity ->
+                npcId == null || entity.npcId == npcId
             }
             .distinctBy { it.uuid }
+            .toList()
 
-        entities.forEach { entity ->
+        loadedEntities.forEach { entity ->
+            val entityUuid = entity.uuid.toString()
+            processedUuids += entityUuid
+
+            val matchingRecord = NpcPersistentIndex.findAll(
+                server,
+                entity.npcId
+            ).firstOrNull {
+                it.entityUuid == entityUuid
+            }
+
             cancelDialogForEntity(entity)
 
-            NpcPersistentIndex.removeIfMatches(
-                server,
-                entity.projectName.trim(),
-                entity.npcId.trim(),
+            entity.discard()
+
+            NpcRuntime.removeIfEntityMatches(
+                entity.npcId,
                 entity.uuid
             )
 
-            entity.discard()
+            removedEntities++
+
+            if (matchingRecord != null) {
+                val persisted = NpcPersistentIndex.removeIfMatches(
+                    server,
+                    matchingRecord.projectName,
+                    matchingRecord.npcId,
+                    entity.uuid
+                )
+
+                if (!persisted) {
+                    unresolvedRecords++
+                }
+            }
         }
 
-        val removedCount = entities.size
+        // Обрабатываем записи, оставшиеся в постоянном индексе.
+        val remainingRecords = NpcPersistentIndex.findAll(
+            server,
+            npcId
+        ).filterNot {
+            it.entityUuid in processedUuids
+        }
 
-        NpcRuntime.clear()
+        remainingRecords.forEach { record ->
+            val uuid = runCatching {
+                UUID.fromString(record.entityUuid)
+            }.getOrNull()
 
-        ScriptFXLog.info(
-            "Удалено NPC: $removedCount"
+            if (uuid == null) {
+                unresolvedRecords++
+                return@forEach
+            }
+
+            // Сначала ищем UUID среди уже загруженных сущностей
+            // во всех измерениях.
+            var entity: ScriptNpcEntity? = server.allLevels
+                .asSequence()
+                .mapNotNull { currentLevel ->
+                    currentLevel.getEntity(uuid) as? ScriptNpcEntity
+                }
+                .firstOrNull()
+
+            // Если сущность не загружена, пытаемся загрузить
+            // последний известный чанк из постоянного индекса.
+            if (entity == null) {
+                val chunkX = record.chunkX
+                val chunkZ = record.chunkZ
+
+                if (chunkX == null || chunkZ == null) {
+                    unresolvedRecords++
+                    return@forEach
+                }
+
+                val targetLevel = server.allLevels.firstOrNull { currentLevel ->
+                    currentLevel.dimension().identifier().toString() ==
+                            record.dimension
+                }
+
+                if (targetLevel == null) {
+                    unresolvedRecords++
+                    return@forEach
+                }
+
+                val chunkLoaded = runCatching {
+                    targetLevel.getChunk(chunkX, chunkZ)
+                }.isSuccess
+
+                if (!chunkLoaded) {
+                    unresolvedRecords++
+                    return@forEach
+                }
+
+                entity = targetLevel.getEntity(uuid) as? ScriptNpcEntity
+            }
+
+            if (entity == null) {
+                // Чанк загрузился, но сущность с UUID из индекса
+                // в нём не обнаружена. Запись оставляем для безопасной
+                // последующей проверки, а не освобождаем ID вслепую.
+                unresolvedRecords++
+                return@forEach
+            }
+
+            // Проверяем ID и проект перед удалением.
+            if (
+                entity.npcId != record.npcId ||
+                entity.projectName.trim() != record.projectName
+            ) {
+                unresolvedRecords++
+                return@forEach
+            }
+
+            processedUuids += uuid.toString()
+
+            cancelDialogForEntity(entity)
+            entity.discard()
+
+            NpcRuntime.removeIfEntityMatches(
+                record.npcId,
+                uuid
+            )
+
+            removedEntities++
+
+            val persisted = NpcPersistentIndex.removeIfMatches(
+                server,
+                record.projectName,
+                record.npcId,
+                uuid
+            )
+
+            if (!persisted) {
+                unresolvedRecords++
+            }
+        }
+
+        // Административная команда очищает и оставшиеся runtime-записи.
+        if (npcId == null) {
+            NpcRuntime.clear()
+        } else {
+            NpcRuntime.removeAll(npcId)
+        }
+
+        if (unresolvedRecords > 0) {
+            ScriptFXLog.warn(
+                "Удаление NPC завершено не полностью: " +
+                        "удалено сущностей=$removedEntities, " +
+                        "очищено устаревших записей=$cleanedIndexRecords, " +
+                        "не обработано записей=$unresolvedRecords"
+            )
+        } else {
+            ScriptFXLog.info(
+                "Административное удаление NPC завершено: " +
+                        "удалено сущностей=$removedEntities, " +
+                        "очищено устаревших записей=$cleanedIndexRecords"
+            )
+        }
+
+        return NpcDespawnReport(
+            removedEntities = removedEntities,
+            cleanedIndexRecords = cleanedIndexRecords,
+            unresolvedRecords = unresolvedRecords
         )
-
-        return removedCount
     }
 
     fun repack(
@@ -496,6 +754,7 @@ object NpcManager {
 
         val state = if (scopedProject != null) {
             NpcRuntime.get(scopedProject, id)
+                ?: NpcRuntime.get("", id)
         } else {
             NpcRuntime.get(id)
         } ?: run {
@@ -525,7 +784,7 @@ object NpcManager {
             }
 
         val expectedProject = scopedProject
-            ?: state.projectName.takeIf { it.isNotEmpty() }
+            ?: state.projectName
 
         // Запасной поиск по ID и проекту также охватывает все измерения.
         val entity = entityFromState
@@ -538,7 +797,7 @@ object NpcManager {
                 .filter { candidate ->
                     candidate.npcId == id &&
                             (
-                                    expectedProject == null ||
+                                    expectedProject.isEmpty() ||
                                             candidate.projectName == expectedProject ||
                                             candidate.projectName.isBlank()
                                     )
