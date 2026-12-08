@@ -116,59 +116,42 @@ internal class NpcOperationJournalStore {
      * Обновляет координаты операции, не меняя её тип
      * и время начала.
      */
-
     @Synchronized
     fun updateLocation(
-        server: MinecraftServer,
-        entity: ScriptNpcEntity
+        entityUuid: String,
+        dimension: String,
+        chunkX: Int,
+        chunkZ: Int
     ): Boolean {
-        ensureLoaded(server)
+        val existing = records[entityUuid]
+            ?: return false
 
-        if (loadFailed || journalFile == null) {
+        val normalizedDimension = dimension.trim()
+
+        if (
+            normalizedDimension.isEmpty() ||
+            chunkX == Int.MIN_VALUE ||
+            chunkZ == Int.MIN_VALUE
+        ) {
             return false
         }
 
-        val level = entity.level() as? ServerLevel
-            ?: return false
-
-        val position = entity.blockPosition()
-        val dimension = level.dimension().identifier().toString()
-        val chunkX = position.x shr 4
-        val chunkZ = position.z shr 4
-
-        val existing = store.findByUuid(
-            entity.uuid.toString()
-        ) ?: return false
-
         if (
-            existing.dimension == dimension &&
+            existing.dimension == normalizedDimension &&
             existing.chunkX == chunkX &&
             existing.chunkZ == chunkZ
         ) {
             return true
         }
 
-        val previous = store.snapshot()
-
-        if (
-            !store.updateLocation(
-                entity.uuid.toString(),
-                dimension,
-                chunkX,
-                chunkZ
-            )
-        ) {
-            return false
-        }
-
-        if (!persistLocked()) {
-            store.replaceAll(previous)
-            return false
-        }
+        records[entityUuid] = existing.copy(
+            dimension = normalizedDimension,
+            chunkX = chunkX,
+            chunkZ = chunkZ
+        )
 
         return true
     }
-
 
     /**
      * Удаляет операцию только при совпадении UUID
@@ -179,7 +162,8 @@ internal class NpcOperationJournalStore {
         entityUuid: String,
         expectedOperation: NpcOperationType? = null
     ): NpcOperationRecord? {
-        val existing = records[entityUuid] ?: return null
+        val existing = records[entityUuid]
+            ?: return null
 
         if (
             expectedOperation != null &&
@@ -268,9 +252,6 @@ internal object NpcOperationJournal {
 
     /**
      * Время начала текущей серверной сессии.
-     *
-     * Позволяет отличать операции предыдущего запуска
-     * от операций, начатых в текущем работающем мире.
      */
     private var sessionStartedAtMillis = 0L
 
@@ -404,13 +385,17 @@ internal object NpcOperationJournal {
 
     private fun recordOf(
         entity: ScriptNpcEntity,
-        operation: NpcOperationType
+        operation: NpcOperationType,
+        projectNameOverride: String? = null
     ): NpcOperationRecord {
         val level = entity.level() as ServerLevel
         val position = entity.blockPosition()
 
         return NpcOperationRecord(
-            projectName = entity.projectName.trim(),
+            projectName = (
+                    projectNameOverride
+                        ?: entity.projectName
+                    ).trim(),
             npcId = entity.npcId.trim(),
             entityUuid = entity.uuid.toString(),
             dimension = level.dimension().identifier().toString(),
@@ -469,11 +454,16 @@ internal object NpcOperationJournal {
      * Регистрирует начало удаления NPC.
      *
      * Запись должна быть сохранена до entity.discard().
+     *
+     * projectNameOverride позволяет корректно удалить старую
+     * сущность, у которой projectName ещё пустой, но индекс уже
+     * содержит проектную привязку.
      */
     @Synchronized
     fun beginRemoval(
         server: MinecraftServer,
-        entity: ScriptNpcEntity
+        entity: ScriptNpcEntity,
+        projectNameOverride: String? = null
     ): Boolean {
         ensureLoaded(server)
 
@@ -483,7 +473,8 @@ internal object NpcOperationJournal {
 
         val record = recordOf(
             entity,
-            NpcOperationType.REMOVE_PENDING
+            NpcOperationType.REMOVE_PENDING,
+            projectNameOverride
         )
 
         if (record.npcId.isEmpty()) {
@@ -590,6 +581,7 @@ internal object NpcOperationJournal {
      * Обновляет измерение и координаты чанка для операции.
      *
      * Тип операции и время её начала сохраняются.
+     * JSON не перезаписывается, если координаты не изменились.
      */
     @Synchronized
     fun updateLocation(
@@ -606,16 +598,32 @@ internal object NpcOperationJournal {
             ?: return false
 
         val position = entity.blockPosition()
+        val dimension = level.dimension().identifier().toString()
+        val chunkX = position.x shr 4
+        val chunkZ = position.z shr 4
+
+        val existing = store.findByUuid(
+            entity.uuid.toString()
+        ) ?: return false
+
+        if (
+            existing.dimension == dimension &&
+            existing.chunkX == chunkX &&
+            existing.chunkZ == chunkZ
+        ) {
+            return true
+        }
+
         val previous = store.snapshot()
 
-        val updated = store.updateLocation(
-            entity.uuid.toString(),
-            level.dimension().identifier().toString(),
-            position.x shr 4,
-            position.z shr 4
-        )
-
-        if (!updated) {
+        if (
+            !store.updateLocation(
+                entityUuid = entity.uuid.toString(),
+                dimension = dimension,
+                chunkX = chunkX,
+                chunkZ = chunkZ
+            )
+        ) {
             return false
         }
 
@@ -699,7 +707,8 @@ internal object NpcOperationJournal {
             return false
         }
 
-        val destination = journalFile ?: return false
+        val destination = journalFile
+            ?: return false
 
         val temporary = destination.resolveSibling(
             destination.fileName.toString() + ".tmp"
