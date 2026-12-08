@@ -212,6 +212,40 @@ object NpcDialogClient {
         closing = false
     }
 
+    /**
+     * Закрывает диалог, только если он принадлежит указанной сессии.
+     *
+     * Не отправляет ответ обратно на сервер:
+     * сервер уже сам отменил ожидание.
+     */
+    fun cancelSession(sessionId: Long) {
+        if (
+            sessionId <= 0L ||
+            sessionId != activeSessionId
+        ) {
+            return
+        }
+
+        activeSessionId = 0L
+        closing = true
+
+        val currentScreen = screen
+        screen = null
+
+        val mc = Minecraft.getInstance()
+
+        if (mc.screen === currentScreen) {
+            mc.setScreen(null)
+        }
+
+        clearOutline()
+        CutsceneClient.clearDialogCamera()
+
+        model = null
+        focusEntityId = -1
+        closing = false
+    }
+
     fun tick() {
         val currentModel = model ?: return
 
