@@ -15,12 +15,16 @@ class NpcPersistentIndexStoreTest {
         project: String,
         id: String = "merchant",
         uuid: UUID = UUID.randomUUID(),
-        dimension: String = "minecraft:overworld"
+        dimension: String = "minecraft:overworld",
+        chunkX: Int? = 2,
+        chunkZ: Int? = 3
     ) = NpcPersistentRecord(
         projectName = project,
         npcId = id,
         entityUuid = uuid.toString(),
-        dimension = dimension
+        dimension = dimension,
+        chunkX = chunkX,
+        chunkZ = chunkZ
     )
 
     @Test
@@ -109,6 +113,63 @@ class NpcPersistentIndexStoreTest {
             nether,
             store.find("market", "merchant")
         )
+    }
+
+    @Test
+    fun `same entity updates its chunk coordinates`() {
+        val store = NpcPersistentIndexStore()
+        val uuid = UUID.randomUUID()
+
+        val original = record(
+            project = "market",
+            uuid = uuid,
+            chunkX = 2,
+            chunkZ = 3
+        )
+
+        val moved = record(
+            project = "market",
+            uuid = uuid,
+            chunkX = 18,
+            chunkZ = -7
+        )
+
+        assertEquals(
+            NpcPersistentRegistration.ADDED,
+            store.register(original)
+        )
+
+        assertEquals(
+            NpcPersistentRegistration.UPDATED,
+            store.register(moved)
+        )
+
+        assertEquals(
+            moved,
+            store.find("market", "merchant")
+        )
+    }
+
+    @Test
+    fun `find all returns same npc id from every project`() {
+        val store = NpcPersistentIndexStore()
+
+        val market = record("market")
+        val forest = record("forest")
+        val guard = record(
+            project = "forest",
+            id = "guard"
+        )
+
+        store.register(market)
+        store.register(forest)
+        store.register(guard)
+
+        val matches = store.findAll("merchant")
+
+        assertEquals(2, matches.size)
+        assertTrue(matches.contains(market))
+        assertTrue(matches.contains(forest))
     }
 
     @Test
@@ -201,8 +262,16 @@ class NpcPersistentIndexStoreTest {
             )
         )
 
-        assertEquals(market, store.find("market", "merchant"))
-        assertEquals(forest, store.find("forest", "merchant"))
+        assertEquals(
+            market,
+            store.find("market", "merchant")
+        )
+
+        assertEquals(
+            forest,
+            store.find("forest", "merchant")
+        )
+
         assertNull(store.find("broken", "merchant"))
         assertNull(store.find("empty", ""))
 
@@ -230,5 +299,40 @@ class NpcPersistentIndexStoreTest {
         )
 
         assertFalse(store.snapshot().isEmpty())
+    }
+
+    @Test
+    fun `legacy record receives coordinates after entity load`() {
+        val store = NpcPersistentIndexStore()
+        val uuid = UUID.randomUUID()
+
+        val legacy = record(
+            project = "",
+            uuid = uuid,
+            chunkX = null,
+            chunkZ = null
+        )
+
+        val migrated = record(
+            project = "",
+            uuid = uuid,
+            chunkX = -12,
+            chunkZ = 21
+        )
+
+        assertEquals(
+            NpcPersistentRegistration.ADDED,
+            store.register(legacy)
+        )
+
+        assertEquals(
+            NpcPersistentRegistration.UPDATED,
+            store.register(migrated)
+        )
+
+        assertEquals(
+            migrated,
+            store.find("", "merchant")
+        )
     }
 }
