@@ -48,8 +48,6 @@ internal class VfxInstanceScope {
         instanceId: Long?,
         expiresAtMillis: Long
     ) {
-        pruneExpired(System.currentTimeMillis())
-
         val projectKey = normalizeProject(projectName)
         val normalizedEffectId = effectId.trim()
 
