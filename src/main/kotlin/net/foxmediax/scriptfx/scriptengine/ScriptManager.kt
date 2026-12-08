@@ -28,6 +28,14 @@ object ScriptManager {
     )
 
     fun reload() {
+        val stopped = scheduler.stopAll("перезагрузка проектов")
+
+        if (stopped > 0) {
+            ScriptFXLog.info(
+                "Перед перезагрузкой проектов остановлено скриптов: $stopped"
+            )
+        }
+
         loadedScripts.clear()
         scriptProjects.clear()
 
