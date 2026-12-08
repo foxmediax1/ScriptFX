@@ -38,6 +38,90 @@ object NpcManager {
         return removed
     }
 
+    /**
+     * Восстанавливает runtime-состояние сохранённого NPC
+     * при загрузке его сущности в серверный мир.
+     *
+     * Повторная загрузка того же NPC безопасна:
+     * существующая запись не перезаписывается.
+     */
+    fun restoreRuntimeState(entity: ScriptNpcEntity): Boolean {
+        if (entity.level().isClientSide) {
+            return false
+        }
+
+        val id = entity.npcId.trim()
+        if (id.isEmpty()) {
+            return false
+        }
+
+        val projectName = entity.projectName.trim()
+
+        val definition = projectName
+            .takeIf { it.isNotEmpty() }
+            ?.let { NpcRegistry.get(it, id) }
+
+        val maxHealth = entity.getAttribute(
+            net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH
+        )?.baseValue
+            ?.toFloat()
+            ?.takeIf { it.isFinite() && it > 0f }
+            ?: definition?.maxHealth
+            ?: 20f
+
+        val displayName = entity.customName
+            ?.string
+            ?.takeIf { it.isNotBlank() }
+            ?: definition?.displayName
+            ?: id
+
+        val state = NpcRuntimeState(
+            definitionId = id,
+            entityUuid = entity.uuid,
+            mode = entity.currentMode(),
+            anim = entity.currentAnim(),
+            invulnerable = entity.npcInvulnerabilityEnabled(),
+            lookAtPlayer = entity.npcLookAtPlayerEnabled(),
+            gravity = !entity.isNoGravity,
+            collide = !entity.noPhysics,
+            nametag = entity.isCustomNameVisible,
+            silent = entity.isSilent,
+            visible = !entity.isInvisible,
+            displayName = displayName,
+            maxHealth = maxHealth,
+            projectName = projectName
+        )
+
+        val existing = NpcRuntime.putIfAbsent(
+            projectName,
+            id,
+            state
+        )
+
+        if (existing == null) {
+            ScriptFXLog.info(
+                "NPC '$id' восстановлен в runtime " +
+                        "project=${projectName.ifBlank { "legacy" }} " +
+                        "uuid=${entity.uuid}"
+            )
+            return true
+        }
+
+        if (existing.entityUuid == entity.uuid) {
+            return true
+        }
+
+        ScriptFXLog.warn(
+            "NPC '$id' project=${projectName.ifBlank { "legacy" }}: " +
+                    "обнаружена повторная сущность. " +
+                    "Текущий runtime UUID=${existing.entityUuid}, " +
+                    "загруженный UUID=${entity.uuid}. " +
+                    "Существующая запись сохранена."
+        )
+
+        return false
+    }
+
     fun spawn(
         level: ServerLevel,
         id: String,
@@ -75,7 +159,23 @@ object NpcManager {
 
         val (actualProject, definition) = found
 
-        // Проверяем занятость ID только внутри выбранного проекта.
+        // Дополнительная проверка уже загруженных сущностей.
+        // Она помогает восстановить runtime, если запись ещё отсутствует.
+        val existingEntity = level.server.allLevels
+            .asSequence()
+            .flatMap { currentLevel ->
+                currentLevel.getAllEntities().asSequence()
+            }
+            .filterIsInstance<ScriptNpcEntity>()
+            .firstOrNull { candidate ->
+                candidate.npcId == id &&
+                        candidate.projectName == actualProject
+            }
+
+        if (existingEntity != null) {
+            restoreRuntimeState(existingEntity)
+        }
+
         if (NpcRuntime.isSpawned(actualProject, id)) {
             ScriptFXLog.warn(
                 "npc_spawn: NPC '$id' уже запущен в проекте '$actualProject'"
