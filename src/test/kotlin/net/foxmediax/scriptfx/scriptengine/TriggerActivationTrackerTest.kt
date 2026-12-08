@@ -224,4 +224,28 @@ class TriggerActivationTrackerTest {
             tracker.updateCheckpointState(playerId, zone, true)
         )
     }
+
+    @Test
+    fun `same trigger id in different projects has independent once state`() {
+        val tracker = TriggerActivationTracker()
+
+        val market = Trigger.WorldStart(
+            scriptName = "startup",
+            body = emptyList(),
+            projectName = "market",
+            once = true
+        )
+
+        val forest = Trigger.WorldStart(
+            scriptName = "startup",
+            body = emptyList(),
+            projectName = "forest",
+            once = true
+        )
+
+        tracker.markStarted(market)
+
+        assertFalse(tracker.canFire(market))
+        assertTrue(tracker.canFire(forest))
+    }
 }
