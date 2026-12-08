@@ -128,6 +128,12 @@ internal class NpcPersistentIndexStore {
         return matches.values.toList()
     }
 
+    /**
+     * Загружает записи из постоянного файла.
+     *
+     * Некорректные UUID и пустые ID пропускаются.
+     * Дубли одного ключа не перезаписывают первую запись.
+     */
     @Synchronized
     fun replaceAll(
         values: Iterable<NpcPersistentRecord>
@@ -185,6 +191,9 @@ internal class NpcPersistentIndexStore {
  *
  * Индекс не очищается при выгрузке чанка.
  * Запись удаляется только при адресном удалении NPC.
+ *
+ * При ошибке чтения индекс становится недоступным.
+ * Создание и удаление NPC через индекс блокируются.
  */
 internal object NpcPersistentIndex {
 
@@ -202,10 +211,18 @@ internal object NpcPersistentIndex {
     private var indexFile: Path? = null
 
     /**
-     * Привязывает индекс к текущему серверу и загружает его файл.
+     * true означает, что индекс нельзя безопасно использовать.
      *
-     * Вызывается лениво: это также безопасно при загрузке чанков
-     * до SERVER_STARTED.
+     * В таком состоянии файл не перезаписывается,
+     * а изменяющие операции блокируются.
+     */
+    private var loadFailed = false
+
+    /**
+     * Загружает индекс для конкретного сервера.
+     *
+     * Повреждённый или нечитаемый JSON не трактуется
+     * как пустой список.
      */
     @Synchronized
     private fun ensureLoaded(
@@ -215,22 +232,37 @@ internal object NpcPersistentIndex {
             return
         }
 
+        // Если переключаемся между серверами без штатного unload,
+        // сначала пытаемся сохранить данные предыдущего мира.
         if (owner != null) {
-            persistLocked()
+            if (loadFailed || !persistLocked()) {
+                loadFailed = true
+
+                ScriptFXLog.error(
+                    "Не удалось безопасно переключить постоянный индекс NPC. " +
+                            "Новый сервер не получит доступ к индексу."
+                )
+
+                return
+            }
         }
 
         store.clear()
+
         owner = server
+        indexFile = null
+        loadFailed = false
 
         val file = runCatching {
             server.getWorldPath(LevelResource.ROOT)
                 .resolve("data")
                 .resolve("scriptfx_npc_index.json")
         }.getOrElse { error ->
-            indexFile = null
+            loadFailed = true
 
             ScriptFXLog.error(
-                "Не удалось определить путь индекса NPC",
+                "Не удалось определить путь индекса NPC. " +
+                        "Операции с индексом заблокированы.",
                 error
             )
 
@@ -239,26 +271,60 @@ internal object NpcPersistentIndex {
 
         indexFile = file
 
-        if (!Files.isRegularFile(file)) {
+        // Отсутствие файла является нормальным состоянием
+        // для нового мира или мира без ScriptFX NPC.
+        if (!Files.exists(file)) {
             return
         }
 
-        runCatching {
+        // Если путь занят каталогом или другим неподходящим объектом,
+        // индекс считать пустым нельзя.
+        if (!Files.isRegularFile(file)) {
+            loadFailed = true
+
+            ScriptFXLog.error(
+                "Путь индекса NPC не является обычным файлом: $file. " +
+                        "Операции с индексом заблокированы."
+            )
+
+            return
+        }
+
+        try {
             Files.newBufferedReader(
                 file,
                 StandardCharsets.UTF_8
             ).use { reader ->
                 val loaded: List<NpcPersistentRecord> =
-                    gson.fromJson(reader, recordsType) ?: emptyList()
+                    gson.fromJson(reader, recordsType)
+                        ?: throw IllegalStateException(
+                            "JSON индекса NPC содержит null вместо массива"
+                        )
 
                 store.replaceAll(loaded)
             }
-        }.onFailure { error ->
+        } catch (error: Exception) {
+            store.clear()
+            loadFailed = true
+
             ScriptFXLog.error(
-                "Не удалось загрузить постоянный индекс NPC: $file",
+                "Не удалось загрузить постоянный индекс NPC: $file. " +
+                        "Файл не будет перезаписан, операции заблокированы.",
                 error
             )
         }
+    }
+
+    /**
+     * Проверяет, что постоянный индекс доступен для операций.
+     */
+    @Synchronized
+    fun isAvailable(
+        server: MinecraftServer
+    ): Boolean {
+        ensureLoaded(server)
+
+        return !loadFailed && indexFile != null
     }
 
     private fun recordOf(
@@ -288,6 +354,10 @@ internal object NpcPersistentIndex {
     ): NpcPersistentRecord? {
         ensureLoaded(server)
 
+        if (loadFailed) {
+            return null
+        }
+
         return store.find(
             projectName.trim(),
             npcId.trim()
@@ -304,6 +374,10 @@ internal object NpcPersistentIndex {
         npcId: String? = null
     ): List<NpcPersistentRecord> {
         ensureLoaded(server)
+
+        if (loadFailed) {
+            return emptyList()
+        }
 
         return store.findAll(
             npcId?.trim()?.takeIf { it.isNotEmpty() }
@@ -331,6 +405,10 @@ internal object NpcPersistentIndex {
         }
 
         ensureLoaded(level.server)
+
+        if (loadFailed || indexFile == null) {
+            return false
+        }
 
         val record = recordOf(entity)
         val previous = store.snapshot()
@@ -373,6 +451,10 @@ internal object NpcPersistentIndex {
         entity: ScriptNpcEntity
     ): Boolean {
         ensureLoaded(server)
+
+        if (loadFailed || indexFile == null) {
+            return false
+        }
 
         val record = recordOf(entity)
 
@@ -424,6 +506,10 @@ internal object NpcPersistentIndex {
     ): Boolean {
         ensureLoaded(server)
 
+        if (loadFailed || indexFile == null) {
+            return false
+        }
+
         val before = store.snapshot()
 
         val removed = store.removeMatching(
@@ -451,6 +537,10 @@ internal object NpcPersistentIndex {
     ): Int {
         ensureLoaded(server)
 
+        if (loadFailed || indexFile == null) {
+            return 0
+        }
+
         val before = store.snapshot()
         val removed = store.removeAll(npcId.trim())
 
@@ -475,6 +565,10 @@ internal object NpcPersistentIndex {
     ) {
         ensureLoaded(server)
 
+        if (loadFailed || indexFile == null) {
+            return
+        }
+
         val before = store.snapshot()
         store.clear()
 
@@ -486,7 +580,7 @@ internal object NpcPersistentIndex {
     /**
      * Сохраняет индекс и отвязывает его от сервера.
      *
-     * Данные на диске остаются для следующего запуска мира.
+     * Если файл был повреждён при загрузке, он не перезаписывается.
      */
     @Synchronized
     fun unload(
@@ -496,17 +590,24 @@ internal object NpcPersistentIndex {
             return
         }
 
-        persistLocked()
+        if (!loadFailed) {
+            persistLocked()
+        }
 
         store.clear()
         indexFile = null
         owner = null
+        loadFailed = false
     }
 
     /**
      * Атомарно записывает индекс через временный файл.
      */
     private fun persistLocked(): Boolean {
+        if (loadFailed) {
+            return false
+        }
+
         val destination = indexFile ?: return false
 
         val temporary = destination.resolveSibling(
