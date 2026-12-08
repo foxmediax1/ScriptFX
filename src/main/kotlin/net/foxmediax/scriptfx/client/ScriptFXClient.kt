@@ -166,6 +166,7 @@ object ScriptFXClient : ClientModInitializer {
             CenterMessageOverlay.clear()
             VfxBridge.clear()
             CameraOverlay.clear()
+            NpcDialogClient.forceClose()
             CutsceneClient.clear()
             QuestClient.clear()
             ParticleRuntime.clear()
