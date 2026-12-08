@@ -1,0 +1,512 @@
+
+package net.foxmediax.scriptfx.npc
+
+import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import com.google.gson.reflect.TypeToken
+import net.minecraft.server.MinecraftServer
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.level.storage.LevelResource
+import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.util.UUID
+
+internal data class NpcPersistentKey(
+    val projectName: String,
+    val npcId: String
+)
+
+internal data class NpcPersistentRecord(
+    val projectName: String,
+    val npcId: String,
+    val entityUuid: String,
+    val dimension: String
+)
+
+internal enum class NpcPersistentRegistration {
+    ADDED,
+    UNCHANGED,
+    UPDATED,
+    CONFLICT
+}
+
+/**
+ * Хранилище записей NPC, независимое от Minecraft.
+ *
+ * Один ID может существовать в разных проектах,
+ * но внутри одного проекта допускается только один UUID.
+ */
+internal class NpcPersistentIndexStore {
+
+    private val records =
+        linkedMapOf<NpcPersistentKey, NpcPersistentRecord>()
+
+    @Synchronized
+    fun find(
+        projectName: String,
+        npcId: String
+    ): NpcPersistentRecord? =
+        records[NpcPersistentKey(projectName, npcId)]
+
+    @Synchronized
+    fun register(
+        record: NpcPersistentRecord
+    ): NpcPersistentRegistration {
+        val key = NpcPersistentKey(
+            record.projectName,
+            record.npcId
+        )
+
+        val existing = records[key]
+
+        if (existing == null) {
+            records[key] = record
+            return NpcPersistentRegistration.ADDED
+        }
+
+        if (existing.entityUuid != record.entityUuid) {
+            return NpcPersistentRegistration.CONFLICT
+        }
+
+        if (existing.dimension != record.dimension) {
+            records[key] = record
+            return NpcPersistentRegistration.UPDATED
+        }
+
+        return NpcPersistentRegistration.UNCHANGED
+    }
+
+    @Synchronized
+    fun removeMatching(
+        projectName: String,
+        npcId: String,
+        entityUuid: String
+    ): NpcPersistentRecord? {
+        val key = NpcPersistentKey(projectName, npcId)
+        val current = records[key] ?: return null
+
+        if (current.entityUuid != entityUuid) {
+            return null
+        }
+
+        records.remove(key)
+        return current
+    }
+
+    @Synchronized
+    fun removeAll(npcId: String): List<NpcPersistentRecord> {
+        val matches = records.filterKeys {
+            it.npcId == npcId
+        }
+
+        matches.keys.forEach(records::remove)
+
+        return matches.values.toList()
+    }
+
+    @Synchronized
+    fun replaceAll(values: Iterable<NpcPersistentRecord>) {
+        records.clear()
+
+        values.forEach { raw ->
+            val record = NpcPersistentRecord(
+                projectName = raw.projectName.orEmpty().trim(),
+                npcId = raw.npcId.orEmpty().trim(),
+                entityUuid = raw.entityUuid.orEmpty().trim(),
+                dimension = raw.dimension.orEmpty().trim()
+            )
+
+            if (
+                record.npcId.isEmpty() ||
+                runCatching {
+                    UUID.fromString(record.entityUuid)
+                }.isFailure
+            ) {
+                return@forEach
+            }
+
+            records.putIfAbsent(
+                NpcPersistentKey(
+                    record.projectName,
+                    record.npcId
+                ),
+                record
+            )
+        }
+    }
+
+    @Synchronized
+    fun snapshot(): List<NpcPersistentRecord> =
+        records.values
+            .sortedWith(
+                compareBy<NpcPersistentRecord> { it.projectName }
+                    .thenBy { it.npcId }
+            )
+
+    @Synchronized
+    fun clear() {
+        records.clear()
+    }
+}
+
+/**
+ * Постоянный индекс NPC конкретного сохранения Minecraft.
+ *
+ * Файл:
+ * <world>/data/scriptfx_npc_index.json
+ *
+ * Индекс не очищается при выгрузке чанка.
+ * Запись удаляется только при адресном удалении NPC.
+ */
+object NpcPersistentIndex {
+
+    private val gson: Gson =
+        GsonBuilder()
+            .setPrettyPrinting()
+            .create()
+
+    private val recordsType =
+        object : TypeToken<List<NpcPersistentRecord>>() {}.type
+
+    private val store = NpcPersistentIndexStore()
+
+    private var owner: MinecraftServer? = null
+    private var indexFile: Path? = null
+
+    /**
+     * Привязывает индекс к текущему серверу и загружает его файл.
+     *
+     * Вызывается лениво: это также безопасно при загрузке чанков
+     * до SERVER_STARTED.
+     */
+    @Synchronized
+    private fun ensureLoaded(server: MinecraftServer) {
+        if (owner === server) {
+            return
+        }
+
+        if (owner != null) {
+            persistLocked()
+        }
+
+        store.clear()
+        owner = server
+
+        val file = runCatching {
+            server.getWorldPath(LevelResource.ROOT)
+                .resolve("data")
+                .resolve("scriptfx_npc_index.json")
+        }.getOrElse { error ->
+            indexFile = null
+
+            ScriptFXLog.error(
+                "Не удалось определить путь индекса NPC",
+                error
+            )
+
+            return
+        }
+
+        indexFile = file
+
+        if (!Files.isRegularFile(file)) {
+            return
+        }
+
+        runCatching {
+            Files.newBufferedReader(
+                file,
+                StandardCharsets.UTF_8
+            ).use { reader ->
+                val loaded: List<NpcPersistentRecord> =
+                    gson.fromJson(reader, recordsType) ?: emptyList()
+
+                store.replaceAll(loaded)
+            }
+        }.onFailure { error ->
+            ScriptFXLog.error(
+                "Не удалось загрузить постоянный индекс NPC: $file",
+                error
+            )
+        }
+    }
+
+    private fun recordOf(
+        entity: ScriptNpcEntity
+    ): NpcPersistentRecord {
+        val level = entity.level() as ServerLevel
+
+        return NpcPersistentRecord(
+            projectName = entity.projectName.trim(),
+            npcId = entity.npcId.trim(),
+            entityUuid = entity.uuid.toString(),
+            dimension = level.dimension().location().toString()
+        )
+    }
+
+    /**
+     * Возвращает запись даже в том случае, если чанк NPC выгружен.
+     */
+    @Synchronized
+    fun find(
+        server: MinecraftServer,
+        projectName: String,
+        npcId: String
+    ): NpcPersistentRecord? {
+        ensureLoaded(server)
+
+        return store.find(
+            projectName.trim(),
+            npcId.trim()
+        )
+    }
+
+    /**
+     * Регистрирует NPC, который уже загружен из мира.
+     *
+     * Если запись отсутствовала, она восстанавливается.
+     * Если UUID отличается от уже сохранённого, возвращается false.
+     *
+     * Ошибка записи файла не удаляет уже существующую сущность:
+     * она будет повторно обнаружена при следующей загрузке чанка.
+     */
+    @Synchronized
+    fun registerLoadedEntity(
+        entity: ScriptNpcEntity
+    ): Boolean {
+        val level = entity.level() as? ServerLevel
+            ?: return false
+
+        val id = entity.npcId.trim()
+        if (id.isEmpty()) {
+            return false
+        }
+
+        ensureLoaded(level.server)
+
+        val record = recordOf(entity)
+
+        when (store.register(record)) {
+            NpcPersistentRegistration.CONFLICT -> {
+                ScriptFXLog.warn(
+                    "Конфликт постоянного индекса NPC: " +
+                            "project=${record.projectName.ifBlank { "legacy" }}, " +
+                            "id=${record.npcId}, " +
+                            "сохранённый UUID отличается от ${record.entityUuid}"
+                )
+
+                return false
+            }
+
+            NpcPersistentRegistration.ADDED,
+            NpcPersistentRegistration.UPDATED -> {
+                persistLocked()
+            }
+
+            NpcPersistentRegistration.UNCHANGED -> Unit
+        }
+
+        return true
+    }
+
+    /**
+     * Резервирует ID перед добавлением новой сущности в мир.
+     *
+     * При конфликте или невозможности сохранить новую запись
+     * создание NPC запрещается.
+     */
+    @Synchronized
+    fun claim(
+        server: MinecraftServer,
+        entity: ScriptNpcEntity
+    ): Boolean {
+        ensureLoaded(server)
+
+        val record = recordOf(entity)
+
+        if (record.npcId.isEmpty()) {
+            return false
+        }
+
+        when (store.register(record)) {
+            NpcPersistentRegistration.CONFLICT -> {
+                ScriptFXLog.warn(
+                    "ID NPC '${record.npcId}' уже занят в проекте " +
+                            "'${record.projectName}'. " +
+                            "Новый UUID=${record.entityUuid}"
+                )
+
+                return false
+            }
+
+            NpcPersistentRegistration.UNCHANGED -> {
+                return true
+            }
+
+            NpcPersistentRegistration.UPDATED -> {
+                return persistLocked()
+            }
+
+            NpcPersistentRegistration.ADDED -> {
+                if (persistLocked()) {
+                    return true
+                }
+
+                store.removeMatching(
+                    record.projectName,
+                    record.npcId,
+                    record.entityUuid
+                )
+
+                return false
+            }
+        }
+    }
+
+    /**
+     * Удаляет запись только при совпадении UUID.
+     *
+     * При ошибке сохранения прежняя запись восстанавливается,
+     * чтобы не разрешить повторный spawn с занятым ID.
+     */
+    @Synchronized
+    fun removeIfMatches(
+        server: MinecraftServer,
+        projectName: String,
+        npcId: String,
+        entityUuid: UUID
+    ): Boolean {
+        ensureLoaded(server)
+
+        val before = store.snapshot()
+
+        val removed = store.removeMatching(
+            projectName.trim(),
+            npcId.trim(),
+            entityUuid.toString()
+        ) ?: return false
+
+        if (!persistLocked()) {
+            store.replaceAll(before)
+            return false
+        }
+
+        return removed.entityUuid == entityUuid.toString()
+    }
+
+    /**
+     * Административное удаление всех записей NPC с указанным ID
+     * из всех проектов, включая сущности в выгруженных чанках.
+     */
+    @Synchronized
+    fun removeAll(
+        server: MinecraftServer,
+        npcId: String
+    ): Int {
+        ensureLoaded(server)
+
+        val before = store.snapshot()
+        val removed = store.removeAll(npcId.trim())
+
+        if (removed.isEmpty()) {
+            return 0
+        }
+
+        if (!persistLocked()) {
+            store.replaceAll(before)
+            return 0
+        }
+
+        return removed.size
+    }
+
+    /**
+     * Очищает все записи текущего мира.
+     */
+    @Synchronized
+    fun clear(server: MinecraftServer) {
+        ensureLoaded(server)
+
+        val before = store.snapshot()
+        store.clear()
+
+        if (!persistLocked()) {
+            store.replaceAll(before)
+        }
+    }
+
+    /**
+     * Сохраняет индекс и отвязывает его от сервера.
+     *
+     * Данные на диске остаются для следующего запуска мира.
+     */
+    @Synchronized
+    fun unload(server: MinecraftServer) {
+        if (owner !== server) {
+            return
+        }
+
+        persistLocked()
+
+        store.clear()
+        indexFile = null
+        owner = null
+    }
+
+    /**
+     * Атомарно записывает индекс через временный файл.
+     */
+    private fun persistLocked(): Boolean {
+        val destination = indexFile ?: return false
+
+        val temporary = destination.resolveSibling(
+            destination.fileName.toString() + ".tmp"
+        )
+
+        return try {
+            Files.createDirectories(destination.parent)
+
+            Files.newBufferedWriter(
+                temporary,
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE
+            ).use { writer ->
+                gson.toJson(store.snapshot(), writer)
+            }
+
+            try {
+                Files.move(
+                    temporary,
+                    destination,
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    temporary,
+                    destination,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+
+            true
+        } catch (error: Exception) {
+            ScriptFXLog.error(
+                "Не удалось сохранить постоянный индекс NPC: $destination",
+                error
+            )
+
+            runCatching {
+                Files.deleteIfExists(temporary)
+            }
+
+            false
+        }
+    }
+}

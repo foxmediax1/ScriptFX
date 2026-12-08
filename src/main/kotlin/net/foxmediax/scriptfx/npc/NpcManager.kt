@@ -23,6 +23,15 @@ object NpcManager {
             return false
         }
 
+        (entity.level() as? ServerLevel)?.let { serverLevel ->
+            NpcPersistentIndex.removeIfMatches(
+                serverLevel.server,
+                entity.projectName.trim(),
+                id,
+                entity.uuid
+            )
+        }
+
         val removed = NpcRuntime.removeIfEntityMatches(
             id = id,
             entityUuid = entity.uuid
@@ -52,6 +61,12 @@ object NpcManager {
 
         val id = entity.npcId.trim()
         if (id.isEmpty()) {
+            return false
+        }
+
+        // Сначала проверяем постоянный индекс.
+        // Чужой UUID не должен перезаписать уже зарегистрированного NPC.
+        if (!NpcPersistentIndex.registerLoadedEntity(entity)) {
             return false
         }
 
@@ -176,6 +191,23 @@ object NpcManager {
             restoreRuntimeState(existingEntity)
         }
 
+        val persistentRecord = NpcPersistentIndex.find(
+            level.server,
+            actualProject,
+            id
+        )
+
+        if (persistentRecord != null) {
+            ScriptFXLog.warn(
+                "npc_spawn: NPC '$id' уже зарегистрирован в сохранении мира " +
+                        "project='$actualProject', " +
+                        "uuid=${persistentRecord.entityUuid}, " +
+                        "dimension=${persistentRecord.dimension}. " +
+                        "Возможно, его чанк сейчас выгружен."
+            )
+            return false
+        }
+
         if (NpcRuntime.isSpawned(actualProject, id)) {
             ScriptFXLog.warn(
                 "npc_spawn: NPC '$id' уже запущен в проекте '$actualProject'"
@@ -230,7 +262,23 @@ object NpcManager {
 
         entity.health = definition.maxHealth
 
+        // Сначала резервируем ID на диске, затем добавляем сущность.
+        // Так два сценария не смогут создать один ID в одном проекте.
+        if (!NpcPersistentIndex.claim(level.server, entity)) {
+            ScriptFXLog.warn(
+                "npc_spawn: не удалось зарезервировать ID '$id' " +
+                        "в постоянном индексе проекта '$actualProject'"
+            )
+            return false
+        }
+
         if (!level.addFreshEntity(entity)) {
+            NpcPersistentIndex.removeIfMatches(
+                level.server,
+                actualProject,
+                id,
+                entity.uuid
+            )
             return false
         }
 
@@ -345,6 +393,14 @@ object NpcManager {
 
         val entity = entityFromState ?: candidates.singleOrNull()
 
+        if (entity == null && state != null) {
+            ScriptFXLog.warn(
+                "npc_despawn: NPC '$id' зарегистрирован, но его сущность " +
+                        "сейчас не загружена. Runtime и постоянная запись сохранены."
+            )
+            return false
+        }
+
         if (entity == null && state == null) {
             val message = if (scopedProject != null) {
                 "npc_despawn: '$id' не найден в проекте '$scopedProject'"
@@ -360,6 +416,23 @@ object NpcManager {
             ?.takeIf { it.isNotBlank() }
             ?: scopedProject
             ?: state?.projectName?.takeIf { it.isNotBlank() }
+
+        val persistentProject = entity?.projectName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: scopedProject
+            ?: state?.projectName.orEmpty()
+
+        val persistentUuid = entity?.uuid ?: state?.entityUuid
+
+        if (persistentUuid != null) {
+            NpcPersistentIndex.removeIfMatches(
+                level.server,
+                persistentProject,
+                id,
+                persistentUuid
+            )
+        }
 
         if (actualProject != null) {
             NpcRuntime.remove(actualProject, id)
@@ -389,6 +462,14 @@ object NpcManager {
 
         entities.forEach { entity ->
             cancelDialogForEntity(entity)
+
+            NpcPersistentIndex.removeIfMatches(
+                server,
+                entity.projectName.trim(),
+                entity.npcId.trim(),
+                entity.uuid
+            )
+
             entity.discard()
         }
 
