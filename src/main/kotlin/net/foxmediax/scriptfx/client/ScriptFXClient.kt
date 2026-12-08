@@ -35,7 +35,7 @@ import net.foxmediax.scriptfx.particles.ParticleRegistry
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.server.permissions.Permissions
-import net.foxmediax.scriptfx.client.ProjectSyncClient
+import net.foxmediax.scriptfx.network.NpcDialogCancelPayload
 
 object ScriptFXClient : ClientModInitializer {
 
@@ -231,6 +231,14 @@ object ScriptFXClient : ClientModInitializer {
             NpcDialogOpenPayload.TYPE
         ) { payload, _ ->
             NpcDialogClient.open(payload)
+        }
+
+        ClientPlayNetworking.registerGlobalReceiver(
+            NpcDialogCancelPayload.TYPE
+        ) { payload, _ ->
+            NpcDialogClient.cancelSession(
+                payload.sessionId
+            )
         }
 
         ClientPlayNetworking.registerGlobalReceiver(
