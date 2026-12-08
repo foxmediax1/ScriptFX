@@ -167,6 +167,7 @@ object ScriptFXClient : ClientModInitializer {
             VfxBridge.clear()
             CameraOverlay.clear()
             NpcDialogClient.forceClose()
+            NpcInteractClient.clearListenSession()
             CutsceneClient.clear()
             QuestClient.clear()
             ParticleRuntime.clear()
@@ -212,7 +213,10 @@ object ScriptFXClient : ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(
             NpcInteractListenPayload.TYPE
         ) { payload, _ ->
-            NpcInteractClient.setListenKey(payload.key)
+            NpcInteractClient.setListenKey(
+                keyName = payload.key,
+                sessionId = payload.sessionId
+            )
         }
 
         ClientPlayNetworking.registerGlobalReceiver(
