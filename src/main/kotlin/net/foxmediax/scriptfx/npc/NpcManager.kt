@@ -188,6 +188,15 @@ object NpcManager {
 
         val (actualProject, definition) = found
 
+        // Не создаём NPC, если постоянный индекс недоступен.
+        if (!NpcPersistentIndex.isAvailable(level.server)) {
+            ScriptFXLog.error(
+                "npc_spawn: постоянный индекс NPC недоступен. " +
+                        "Создание NPC '$id' заблокировано."
+            )
+            return false
+        }
+
         // Проверяем NPC в загруженных чанках.
         // Старые NPC без projectName тоже считаются занявшими ID.
         val existingEntity = level.server.allLevels
@@ -387,6 +396,14 @@ object NpcManager {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
 
+        if (!NpcPersistentIndex.isAvailable(level.server)) {
+            ScriptFXLog.error(
+                "npc_despawn: постоянный индекс NPC недоступен. " +
+                        "Удаление '$id' заблокировано."
+            )
+            return false
+        }
+
         // Для совместимости со старыми NPC проверяем также пустой projectName.
         val state = if (scopedProject != null) {
             NpcRuntime.get(scopedProject, id)
@@ -462,7 +479,6 @@ object NpcManager {
             }
         }
 
-        // Пустая строка — самостоятельный ключ для старых NPC.
         val actualProject = when {
             entity != null && entity.projectName.isNotBlank() ->
                 entity.projectName.trim()
@@ -486,8 +502,6 @@ object NpcManager {
         val persistentUuid = entity?.uuid ?: state?.entityUuid
 
         entity?.let(::cancelDialogForEntity)
-
-        // Сначала удаляем сущность, затем адресную запись.
         entity?.discard()
 
         if (persistentUuid != null) {
@@ -557,6 +571,19 @@ object NpcManager {
         server: MinecraftServer,
         npcId: String?
     ): NpcDespawnReport {
+        if (!NpcPersistentIndex.isAvailable(server)) {
+            ScriptFXLog.error(
+                "Административное удаление NPC отменено: " +
+                        "постоянный индекс недоступен."
+            )
+
+            return NpcDespawnReport(
+                removedEntities = 0,
+                cleanedIndexRecords = 0,
+                unresolvedRecords = 1
+            )
+        }
+
         var removedEntities = 0
         var cleanedIndexRecords = 0
         var unresolvedRecords = 0
@@ -673,14 +700,12 @@ object NpcManager {
             }
 
             if (entity == null) {
-                // Чанк загрузился, но сущность с UUID из индекса
-                // в нём не обнаружена. Запись оставляем для безопасной
-                // последующей проверки, а не освобождаем ID вслепую.
+                // Не освобождаем ID, если сущность не удалось
+                // однозначно проверить после загрузки чанка.
                 unresolvedRecords++
                 return@forEach
             }
 
-            // Проверяем ID и проект перед удалением.
             if (
                 entity.npcId != record.npcId ||
                 entity.projectName.trim() != record.projectName
@@ -713,7 +738,7 @@ object NpcManager {
             }
         }
 
-        // Административная команда очищает и оставшиеся runtime-записи.
+        // Административная команда очищает оставшиеся runtime-записи.
         if (npcId == null) {
             NpcRuntime.clear()
         } else {
