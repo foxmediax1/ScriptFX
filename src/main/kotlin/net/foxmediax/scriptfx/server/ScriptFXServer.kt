@@ -22,6 +22,8 @@ import net.foxmediax.scriptfx.network.NpcInteractKeyPayload
 import net.foxmediax.scriptfx.npc.NpcDialogWait
 import net.foxmediax.scriptfx.npc.NpcInteractWait
 import net.foxmediax.scriptfx.npc.NpcManager
+import net.foxmediax.scriptfx.npc.NpcOperationJournal
+import net.foxmediax.scriptfx.npc.NpcOperationRecovery
 import net.foxmediax.scriptfx.npc.NpcPersistentIndex
 import net.foxmediax.scriptfx.npc.NpcRuntime
 import net.foxmediax.scriptfx.npc.ScriptNpcEntity
@@ -54,31 +56,52 @@ object ScriptFXServer : ModInitializer {
 
         ProjectSyncServer.install()
 
+        /**
+         * Загрузка ScriptFX NPC.
+         *
+         * Восстановление проходит через журнал операций:
+         * обычные NPC возвращаются в runtime,
+         * SPAWN_PENDING восстанавливаются,
+         * REMOVE_PENDING удаляются повторно.
+         */
         ServerEntityEvents.ENTITY_LOAD.register { entity, _ ->
             if (entity is ScriptNpcEntity) {
-                NpcManager.restoreRuntimeState(entity)
+                NpcOperationRecovery.onEntityLoad(entity)
             }
         }
 
+        /**
+         * Выгрузка ScriptFX NPC.
+         *
+         * Recovery обновляет координаты незавершённых операций
+         * и постоянного индекса перед выгрузкой сущности.
+         */
         ServerEntityEvents.ENTITY_UNLOAD.register { entity, _ ->
-            if (
-                entity is ScriptNpcEntity &&
-                entity.isAlive &&
-                !entity.isRemoved
-            ) {
-                // Событие вызывается до удаления сущности из ServerLevel.
-                // Сохраняем координаты последнего известного чанка NPC.
-                NpcPersistentIndex.registerLoadedEntity(entity)
+            if (entity is ScriptNpcEntity) {
+                NpcOperationRecovery.onEntityUnload(entity)
             }
         }
 
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
             cachedServer = server
 
+            if (!NpcOperationJournal.beginServerSession(server)) {
+                ScriptFXLog.error(
+                    "Журнал операций NPC недоступен. " +
+                            "Создание и удаление NPC будут заблокированы."
+                )
+            }
+
             StatesManager.init()
             StatesManager.load()
 
+            // Сначала загружаем определения и данные проектов.
+            // Runtime-восстановление NPC может использовать их.
             reloadRuntimeProjectData(server)
+
+            // После загрузки проектов восстанавливаем незавершённые
+            // операции предыдущей серверной сессии.
+            NpcOperationRecovery.recoverPendingOperations(server)
 
             projectFilesWatcher?.close()
             projectFilesWatcher = null
@@ -133,6 +156,27 @@ object ScriptFXServer : ModInitializer {
             ScriptManager.tickAll(tickCounter)
             TriggerManager.onServerTick(server)
             CutsceneManager.tick(server)
+
+            // Обновляет положение NPC с незавершённым SPAWN_PENDING.
+            // Запись на диск происходит только при смене чанка
+            // или измерения.
+            NpcOperationRecovery.tick(server)
+        }
+
+        /**
+         * AFTER_SAVE вызывается после сохранения данных сервера.
+         *
+         * flush=true используется recovery как признак полного
+         * сохранения чанков. Только после этого можно завершать
+         * операции изменения состава сущностей.
+         */
+        ServerLifecycleEvents.AFTER_SAVE.register { server, flush, _ ->
+            if (cachedServer === server) {
+                NpcOperationRecovery.onAfterSave(
+                    server,
+                    flush
+                )
+            }
         }
 
         ServerPlayConnectionEvents.JOIN.register { handler, _, server ->
@@ -169,7 +213,8 @@ object ScriptFXServer : ModInitializer {
                 NpcManager.onEntityDeath(entity)
             }
 
-            val server = cachedServer ?: return@register
+            val server = cachedServer
+                ?: return@register
 
             if (entity is ServerPlayer) {
                 CutsceneManager.abort(entity)
@@ -178,7 +223,9 @@ object ScriptFXServer : ModInitializer {
         }
 
         ServerPlayerEvents.AFTER_RESPAWN.register { _, newPlayer, _ ->
-            val server = cachedServer ?: return@register
+            val server = cachedServer
+                ?: return@register
+
             TriggerManager.onPlayerRespawn(server, newPlayer)
         }
 
@@ -244,10 +291,14 @@ object ScriptFXServer : ModInitializer {
             CutsceneManager.endAll(server)
             MediaCommands.onServerStopping()
 
+            // Незавершённые операции остаются в JSON-журнале.
+            // При следующем запуске мира recovery продолжит работу.
+            NpcOperationJournal.unload(server)
+            NpcPersistentIndex.unload(server)
+
             // Статическая runtime-карта не должна переходить
             // из одного мира в другой в том же процессе JVM.
             NpcRuntime.clear()
-            NpcPersistentIndex.unload(server)
 
             StatesManager.save()
 
