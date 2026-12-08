@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.client
 
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking
@@ -12,11 +13,17 @@ object NpcDialogClient {
 
     private var model: NpcDialogModel? = null
     private var screen: Screen? = null
+
     private var focusEntityId = -1
     private var outlined: Entity? = null
     private var closing = false
 
-    /** Тики подлёта / отлёта (можно вынести в конфиг позже). */
+    /**
+     * Активная сессия на клиенте.
+     * Ноль означает, что ответ для неё уже отправлен.
+     */
+    private var activeSessionId = 0L
+
     private const val APPROACH_TICKS = 20
     private const val RETURN_TICKS = 16
     private const val APPROACH_FOV = 38f
@@ -25,17 +32,31 @@ object NpcDialogClient {
     val isActive: Boolean
         get() = model != null
 
-    /**
-     * Блокировать WASD/мышь только пока идёт подлёт или открыт диалог.
-     * Во время отлёта (closing) и после — не блокировать.
-     */
     val locksInput: Boolean
         get() {
-            if (model == null || closing) return false
+            if (model == null || closing) {
+                return false
+            }
+
             return screen != null || CutsceneClient.dialogCam
         }
 
+    /**
+     * Открывает новую сессию диалога.
+     *
+     * Если предыдущий диалог ещё отображается,
+     * он закрывается без возможности отправить
+     * ответ в новую сессию.
+     */
     fun open(payload: NpcDialogOpenPayload) {
+        if (model != null || screen != null) {
+            forceClose()
+        }
+
+        activeSessionId = payload.sessionId
+        focusEntityId = payload.npcEntityId
+        closing = false
+
         val buttons = listOf(
             payload.button1,
             payload.button2,
@@ -44,14 +65,25 @@ object NpcDialogClient {
             payload.button5
         ).filter { it.isNotBlank() }
 
-        focusEntityId = payload.npcEntityId
-        closing = false
-
         val focus = findFocus()
-        val name = focus?.customName?.string?.takeIf { it.isNotBlank() } ?: payload.npcId
 
-        val m = NpcDialogModel(name, payload.text, buttons) { choose(it) }
-        model = m
+        val name = focus
+            ?.customName
+            ?.string
+            ?.takeIf { it.isNotBlank() }
+            ?: payload.npcId
+
+        val sessionId = payload.sessionId
+
+        val dialogModel = NpcDialogModel(
+            name,
+            payload.text,
+            buttons
+        ) {
+            choose(sessionId, it)
+        }
+
+        model = dialogModel
         applyOutline()
 
         if (focus != null) {
@@ -63,102 +95,172 @@ object NpcDialogClient {
                 targetFov = APPROACH_FOV,
                 distance = APPROACH_DISTANCE
             ) {
-                if (model === m && !closing) {
-                    Minecraft.getInstance().execute { show(m) }
+                if (
+                    model === dialogModel &&
+                    !closing &&
+                    activeSessionId == sessionId
+                ) {
+                    Minecraft.getInstance().execute {
+                        show(dialogModel)
+                    }
                 }
             }
         } else {
-            // Без NPC — лёгкий zoom FOV и сразу UI
-            CutsceneClient.startDialogFocus(APPROACH_FOV, 10)
-            show(m)
+            CutsceneClient.startDialogFocus(
+                APPROACH_FOV,
+                10
+            )
+
+            show(dialogModel)
         }
     }
 
+    /**
+     * Закрывает диалог с отменой, если кнопка ещё
+     * не была отправлена.
+     */
     fun close() {
-        if (model == null || closing) return
-        closing = true
-
-        val s = screen
-        screen = null
-        val mc = Minecraft.getInstance()
-        if (mc.screen === s) mc.setScreen(null)
-        clearOutline()
-
-        if (!CutsceneClient.dialogCam && !CutsceneClient.dialogFovActive) {
-            CutsceneClient.clearDialogCamera()
-            model = null
-            focusEntityId = -1
-            closing = false
+        if (model == null || closing) {
             return
         }
 
-        // Если был только FOV (без entity) — плавно вернуть FOV
-        if (!CutsceneClient.dialogCam && CutsceneClient.dialogFovActive) {
-            CutsceneClient.endDialogFocus(RETURN_TICKS)
-            model = null
-            focusEntityId = -1
-            closing = false
-            return
-        }
+        sendChoiceIfActive(
+            sessionId = activeSessionId,
+            button = 0
+        )
 
-        CutsceneClient.startDialogReturn(durationTicks = RETURN_TICKS) {
-            model = null
-            focusEntityId = -1
-            closing = false
-        }
-    }
-
-    /** Закрыть сразу, без анимации отлёта. */
-    fun forceClose() {
         closing = true
-        val s = screen
+
+        val currentScreen = screen
         screen = null
+
         val mc = Minecraft.getInstance()
-        if (mc.screen === s) {
+
+        if (mc.screen === currentScreen) {
             mc.setScreen(null)
         }
+
+        clearOutline()
+
+        if (
+            !CutsceneClient.dialogCam &&
+            !CutsceneClient.dialogFovActive
+        ) {
+            CutsceneClient.clearDialogCamera()
+
+            model = null
+            focusEntityId = -1
+            closing = false
+
+            return
+        }
+
+        if (
+            !CutsceneClient.dialogCam &&
+            CutsceneClient.dialogFovActive
+        ) {
+            CutsceneClient.endDialogFocus(
+                RETURN_TICKS
+            )
+
+            model = null
+            focusEntityId = -1
+            closing = false
+
+            return
+        }
+
+        CutsceneClient.startDialogReturn(
+            durationTicks = RETURN_TICKS
+        ) {
+            model = null
+            focusEntityId = -1
+            closing = false
+        }
+    }
+
+    /**
+     * Мгновенное закрытие.
+     *
+     * При замене диалога старая сессия получает
+     * отмену. Сервер проигнорирует её, если эта
+     * сессия уже была заменена новой.
+     */
+    fun forceClose() {
+        sendChoiceIfActive(
+            sessionId = activeSessionId,
+            button = 0
+        )
+
+        closing = true
+
+        val currentScreen = screen
+        screen = null
+
+        val mc = Minecraft.getInstance()
+
+        if (mc.screen === currentScreen) {
+            mc.setScreen(null)
+        }
+
         clearOutline()
         CutsceneClient.clearDialogCamera()
+
         model = null
         focusEntityId = -1
+        activeSessionId = 0L
         closing = false
     }
 
     fun tick() {
-        val m = model ?: return
-        if (closing) return
+        val currentModel = model ?: return
+
+        if (closing) {
+            return
+        }
 
         val mc = Minecraft.getInstance()
 
-        // ещё летим к NPC — экран не трогаем
-        if (CutsceneClient.dialogCam && screen == null) {
+        if (
+            CutsceneClient.dialogCam &&
+            screen == null
+        ) {
             applyOutline()
             return
         }
 
-        // экран закрыли извне
         if (mc.screen == null && screen != null) {
             close()
             return
         }
 
-        // диалог активен, экрана нет, камера свободна — показать снова
-        if (mc.screen == null && screen == null && !CutsceneClient.dialogCam) {
-            show(m)
+        if (
+            mc.screen == null &&
+            screen == null &&
+            !CutsceneClient.dialogCam
+        ) {
+            show(currentModel)
         }
 
         applyOutline()
     }
 
-    private fun show(m: NpcDialogModel) {
-        val s = NpcDialogScreen(m)
-        screen = s
-        Minecraft.getInstance().setScreen(s)
+    private fun show(model: NpcDialogModel) {
+        val newScreen = NpcDialogScreen(model)
+
+        screen = newScreen
+
+        Minecraft.getInstance().setScreen(newScreen)
     }
 
     private fun findFocus(): Entity? {
-        if (focusEntityId < 0) return null
-        return Minecraft.getInstance().level?.getEntity(focusEntityId)
+        if (focusEntityId < 0) {
+            return null
+        }
+
+        return Minecraft.getInstance()
+            .level
+            ?.getEntity(focusEntityId)
     }
 
     private fun applyOutline() {
@@ -166,19 +268,23 @@ object NpcDialogClient {
             clearOutline()
             return
         }
-        val e = findFocus()
-        if (e == null) {
+
+        val entity = findFocus()
+
+        if (entity == null) {
             clearOutline()
             return
         }
-        if (outlined !== e) {
+
+        if (outlined !== entity) {
             clearOutline()
-            outlined = e
+            outlined = entity
         }
+
         try {
-            e.setGlowingTag(true)
+            entity.setGlowingTag(true)
         } catch (_: Throwable) {
-            // ignore
+            // Игнорируем ошибки подсветки.
         }
     }
 
@@ -186,17 +292,60 @@ object NpcDialogClient {
         try {
             outlined?.setGlowingTag(false)
         } catch (_: Throwable) {
-            // ignore
+            // Игнорируем ошибки подсветки.
         }
+
         outlined = null
     }
 
-    private fun choose(button: Int) {
+    private fun choose(
+        sessionId: Long,
+        button: Int
+    ) {
         Minecraft.getInstance().execute {
-            if (ClientPlayNetworking.canSend(NpcDialogChoicePayload.TYPE)) {
-                ClientPlayNetworking.send(NpcDialogChoicePayload(button))
+            if (sessionId != activeSessionId) {
+                return@execute
             }
+
+            sendChoiceIfActive(
+                sessionId = sessionId,
+                button = button
+            )
+
             close()
+        }
+    }
+
+    /**
+     * Отправляет ответ только для активной сессии.
+     *
+     * После отправки локально блокирует повторную
+     * отправку ответа для той же сессии.
+     */
+    private fun sendChoiceIfActive(
+        sessionId: Long,
+        button: Int
+    ) {
+        if (
+            sessionId <= 0L ||
+            sessionId != activeSessionId
+        ) {
+            return
+        }
+
+        activeSessionId = 0L
+
+        if (
+            ClientPlayNetworking.canSend(
+                NpcDialogChoicePayload.TYPE
+            )
+        ) {
+            ClientPlayNetworking.send(
+                NpcDialogChoicePayload(
+                    button = button.coerceIn(0, 5),
+                    sessionId = sessionId
+                )
+            )
         }
     }
 }
