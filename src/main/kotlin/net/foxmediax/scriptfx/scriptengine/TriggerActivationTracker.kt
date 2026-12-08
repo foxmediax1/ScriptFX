@@ -90,6 +90,22 @@ internal class TriggerActivationTracker {
         checkpointsByPlayer.remove(playerId)
     }
 
+    /**
+     * Удаляет состояние конкретного триггера.
+     *
+     * Нужно при обновлении JSON-реестра: старый объект триггера
+     * больше не должен удерживать once или состояние checkpoint.
+     */
+    fun removeTrigger(trigger: Trigger) {
+        firedOnce.remove(trigger)
+
+        if (trigger is Trigger.Checkpoint) {
+            checkpointsByPlayer.values.forEach { checkpoints ->
+                checkpoints.remove(trigger)
+            }
+        }
+    }
+
     fun clear() {
         firedOnce.clear()
         checkpointsByPlayer.clear()
