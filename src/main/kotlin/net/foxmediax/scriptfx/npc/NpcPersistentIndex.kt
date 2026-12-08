@@ -14,6 +14,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
+import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
 
 internal data class NpcPersistentKey(
     val projectName: String,
@@ -162,7 +163,7 @@ internal class NpcPersistentIndexStore {
  * Индекс не очищается при выгрузке чанка.
  * Запись удаляется только при адресном удалении NPC.
  */
-object NpcPersistentIndex {
+internal object NpcPersistentIndex {
 
     private val gson: Gson =
         GsonBuilder()
@@ -244,7 +245,7 @@ object NpcPersistentIndex {
             projectName = entity.projectName.trim(),
             npcId = entity.npcId.trim(),
             entityUuid = entity.uuid.toString(),
-            dimension = level.dimension().location().toString()
+            dimension = level.dimension().identifier().toString()
         )
     }
 
