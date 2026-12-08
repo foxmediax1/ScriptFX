@@ -10,6 +10,7 @@ import net.foxmediax.scriptfx.nodes.nodeGraphRunnerName
 import net.foxmediax.scriptfx.nodes.parseNodeGraphReference
 import net.foxmediax.scriptfx.nodes.NodeGraphReference
 import java.io.File
+import net.foxmediax.scriptfx.triggers.TriggerRegistry
 
 object ScriptManager {
 
@@ -31,6 +32,8 @@ object ScriptManager {
         scriptProjects.clear()
 
         TriggerManager.clear()
+        TriggerRegistry.reload()
+
         AvatarLoader.clearCache()
         NpcRegistry.reload()
         QuestRegistry.reload()
