@@ -153,6 +153,7 @@ object NpcCommands {
         }
 
 
+
         register("npc_interact_key") { ctx, args ->
             val keyName = args.getOrNull(0)
                 ?.removeSurrounding("\"")
@@ -184,37 +185,47 @@ object NpcCommands {
                 )
             )
 
-            CommandResult.WaitUntil {
-                if (!NpcInteractWait.isDone(session.id)) {
-                    false
-                } else {
-                    val wasCurrent = NpcInteractWait.clear(session.id)
+            fun resetClientSession() {
+                val currentPlayer =
+                    ctx.server.playerList.getPlayer(player.uuid)
+                        ?: return
 
-                    if (wasCurrent) {
-                        val currentPlayer =
-                            ctx.server.playerList.getPlayer(player.uuid)
-
-                        if (
-                            currentPlayer != null &&
-                            ServerPlayNetworking.canSend(
-                                currentPlayer,
-                                net.foxmediax.scriptfx.network.NpcInteractListenPayload.TYPE
-                            )
-                        ) {
-                            ServerPlayNetworking.send(
-                                currentPlayer,
-                                net.foxmediax.scriptfx.network.NpcInteractListenPayload(
-                                    key = "",
-                                    sessionId = session.id
-                                )
-                            )
-                        }
-                    }
-
-                    true
+                if (
+                    ServerPlayNetworking.canSend(
+                        currentPlayer,
+                        net.foxmediax.scriptfx.network.NpcInteractListenPayload.TYPE
+                    )
+                ) {
+                    ServerPlayNetworking.send(
+                        currentPlayer,
+                        net.foxmediax.scriptfx.network.NpcInteractListenPayload(
+                            key = "",
+                            sessionId = session.id
+                        )
+                    )
                 }
             }
+
+            CommandResult.WaitUntil(
+                predicate = {
+                    if (!NpcInteractWait.isDone(session.id)) {
+                        false
+                    } else {
+                        if (NpcInteractWait.clear(session.id)) {
+                            resetClientSession()
+                        }
+
+                        true
+                    }
+                },
+                onCancel = {
+                    if (NpcInteractWait.clear(session.id)) {
+                        resetClientSession()
+                    }
+                }
+            )
         }
+
 
 
 
@@ -341,33 +352,29 @@ object NpcCommands {
             )
 
             fun finish(button: Int): Boolean {
-                // Старый сценарий не должен снимать фокус
-                // с NPC, который уже обслуживает новую сессию.
-                if (NpcDialogWait.isCurrent(
-                        playerUuid,
-                        dialogSession.id
-                    )
-                ) {
+                val wasCurrent = NpcDialogWait.clear(
+                    dialogSession.id
+                )
+
+                if (wasCurrent) {
                     if (npc?.dialogFocus == playerUuid) {
                         npc.dialogFocus = null
                     }
-                }
 
-                NpcDialogWait.clear(dialogSession.id)
+                    val currentPlayer =
+                        ctx.server.playerList.getPlayer(playerUuid)
 
-                val currentPlayer =
-                    ctx.server.playerList.getPlayer(playerUuid)
-
-                if (currentPlayer != null) {
-                    silentTp(
-                        currentPlayer,
-                        backLevel,
-                        backX,
-                        backY,
-                        backZ,
-                        backYaw,
-                        backPitch
-                    )
+                    if (currentPlayer != null) {
+                        silentTp(
+                            currentPlayer,
+                            backLevel,
+                            backX,
+                            backY,
+                            backZ,
+                            backYaw,
+                            backPitch
+                        )
+                    }
                 }
 
                 ctx.vars["dialog_button"] = button.toString()
@@ -377,6 +384,38 @@ object NpcCommands {
                 )
 
                 return true
+            }
+
+            fun cancelSession() {
+                val wasCurrent = NpcDialogWait.clear(
+                    dialogSession.id
+                )
+
+                if (!wasCurrent) {
+                    return
+                }
+
+                if (npc?.dialogFocus == playerUuid) {
+                    npc.dialogFocus = null
+                }
+
+                val currentPlayer =
+                    ctx.server.playerList.getPlayer(playerUuid)
+                        ?: return
+
+                if (
+                    ServerPlayNetworking.canSend(
+                        currentPlayer,
+                        net.foxmediax.scriptfx.network.NpcDialogCancelPayload.TYPE
+                    )
+                ) {
+                    ServerPlayNetworking.send(
+                        currentPlayer,
+                        net.foxmediax.scriptfx.network.NpcDialogCancelPayload(
+                            dialogSession.id
+                        )
+                    )
+                }
             }
 
             fun step(): Boolean {
@@ -401,6 +440,15 @@ object NpcCommands {
                     false
                 }
             }
+
+            CommandResult.WaitUntil(
+                predicate = {
+                    step()
+                },
+                onCancel = {
+                    cancelSession()
+                }
+            )
 
             CommandResult.WaitUntil {
                 step()
