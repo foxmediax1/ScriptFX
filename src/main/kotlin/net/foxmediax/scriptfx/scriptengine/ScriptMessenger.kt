@@ -4,7 +4,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking
 import net.foxmediax.scriptfx.network.ScriptMessagePayload
 import net.minecraft.ChatFormatting
 
-/** Отправка сообщений скриптов игрокам (серверная сторона). */
+/** Отправка сообщений скриптов (серверная сторона). */
 object ScriptMessenger {
 
     fun send(
@@ -16,14 +16,28 @@ object ScriptMessenger {
         avatarFile: String = "",
         remark: String = ""
     ) {
-        val avatar = avatarFile.takeIf { it.isNotEmpty() }
-            ?.let { AvatarLoader.load(it) }
+        val avatar = avatarFile
+            .takeIf { it.isNotEmpty() }
+            ?.let {
+                AvatarLoader.load(
+                    fileName = it,
+                    projectName = context.projectName
+                )
+            }
             ?: ByteArray(0)
 
         val payload = ScriptMessagePayload(
-            text, speaker, speakerColor?.name ?: "", textColor?.name ?: "", avatar, remark
+            text,
+            speaker,
+            speakerColor?.name ?: "",
+            textColor?.name ?: "",
+            avatar,
+            remark
         )
-        val targets = context.player?.let { listOf(it) } ?: context.server.playerList.players
+
+        val targets = context.player?.let {
+            listOf(it)
+        } ?: context.server.playerList.players
 
         for (player in targets) {
             if (ServerPlayNetworking.canSend(player, ScriptMessagePayload.TYPE)) {
