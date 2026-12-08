@@ -116,23 +116,59 @@ internal class NpcOperationJournalStore {
      * Обновляет координаты операции, не меняя её тип
      * и время начала.
      */
+
     @Synchronized
     fun updateLocation(
-        entityUuid: String,
-        dimension: String,
-        chunkX: Int,
-        chunkZ: Int
+        server: MinecraftServer,
+        entity: ScriptNpcEntity
     ): Boolean {
-        val existing = records[entityUuid] ?: return false
+        ensureLoaded(server)
 
-        records[entityUuid] = existing.copy(
-            dimension = dimension,
-            chunkX = chunkX,
-            chunkZ = chunkZ
-        )
+        if (loadFailed || journalFile == null) {
+            return false
+        }
+
+        val level = entity.level() as? ServerLevel
+            ?: return false
+
+        val position = entity.blockPosition()
+        val dimension = level.dimension().identifier().toString()
+        val chunkX = position.x shr 4
+        val chunkZ = position.z shr 4
+
+        val existing = store.findByUuid(
+            entity.uuid.toString()
+        ) ?: return false
+
+        if (
+            existing.dimension == dimension &&
+            existing.chunkX == chunkX &&
+            existing.chunkZ == chunkZ
+        ) {
+            return true
+        }
+
+        val previous = store.snapshot()
+
+        if (
+            !store.updateLocation(
+                entity.uuid.toString(),
+                dimension,
+                chunkX,
+                chunkZ
+            )
+        ) {
+            return false
+        }
+
+        if (!persistLocked()) {
+            store.replaceAll(previous)
+            return false
+        }
 
         return true
     }
+
 
     /**
      * Удаляет операцию только при совпадении UUID
