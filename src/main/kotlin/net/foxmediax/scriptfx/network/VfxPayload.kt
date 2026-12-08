@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.network
 
 import io.netty.buffer.ByteBuf
@@ -7,15 +8,18 @@ import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 
 /**
- * Сервер → клиент: кинематографические эффекты (VFXWeaver или fallback).
- * action: play | stop | shake | roll | letterbox | flash
+ * Сервер -> клиент: кинематографические эффекты.
+ *
+ * projectName определяет проект-владелец эффекта.
+ * Пустое значение означает общую область.
  */
 data class VfxPayload(
     val action: String,
     val effectId: String,
     val ticks: Int,
     val p0: Float,
-    val p1: Float
+    val p1: Float,
+    val projectName: String = ""
 ) : CustomPacketPayload {
 
     override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
@@ -37,6 +41,7 @@ data class VfxPayload(
             ByteBufCodecs.VAR_INT, VfxPayload::ticks,
             ByteBufCodecs.FLOAT, VfxPayload::p0,
             ByteBufCodecs.FLOAT, VfxPayload::p1,
+            ByteBufCodecs.STRING_UTF8, VfxPayload::projectName,
             ::VfxPayload
         )
     }
