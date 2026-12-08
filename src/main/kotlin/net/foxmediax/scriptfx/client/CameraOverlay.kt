@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.client
 
 import net.foxmediax.scriptfx.network.CameraPayload
@@ -5,167 +6,429 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
 
-/** Чёрный экран (cameraINEffect / cameraOUTEffect) и крупный/мелкий текст по центру экрана. */
+/**
+ * Экранные эффекты камеры.
+ *
+ * Состояние каждого проекта хранится независимо:
+ * - затемнение;
+ * - большой текст;
+ * - прикреплённый маленький текст;
+ * - самостоятельный маленький текст.
+ *
+ * Эффекты разных проектов не перезаписывают состояние друг друга.
+ */
 object CameraOverlay {
 
-    private class Timed(val text: String, val start: Long, val durationMs: Long)
+    private data class Timed(
+        val text: String,
+        val start: Long,
+        val durationMs: Long
+    )
 
-    private const val BIG_SCALE = 4f
-    private const val SMALL_SCALE = 2f
-    private const val TEXT_FADE_IN_MS = 300L
-    private const val TEXT_FADE_OUT_MS = 500L
-    private const val BLOCK_GAP = 8
-    private const val MAX_WIDTH_RATIO = 0.8
+    private class ProjectState {
 
-    // Чёрный экран: плавный переход fadeFrom -> fadeTo.
-    private var fadeFrom = 0f
-    private var fadeTo = 0f
-    private var fadeStart = 0L
-    private var fadeDurationMs = 0L
-    private var lastFadeInMs = 1000L
+        var fadeFrom = 0f
+        var fadeTo = 0f
+        var fadeStart = 0L
+        var fadeDurationMs = 0L
+        var lastFadeInMs = 1000L
 
-    // Тексты.
-    private var big: Timed? = null
-    private var bigSmall: String? = null        // мелкий текст, прикреплённый к большому (+smalltext)
-    private var bigExpectsSmall = false
-    private var solo: Timed? = null             // мелкий текст сам по себе
+        var big: Timed? = null
+        var bigSmall: String? = null
+        var bigExpectsSmall = false
+        var solo: Timed? = null
 
-    /** Вызывается из сетевого обработчика (клиентский поток). */
-    fun receive(payload: CameraPayload) {
-        val now = System.currentTimeMillis()
-        when (payload.action) {
-            CameraPayload.FADE_IN -> {
-                val ms = payload.ticks * 50L
-                if (ms > 0) lastFadeInMs = ms
-                startFade(1f, ms)
+        fun fadeAlpha(now: Long): Float {
+            if (fadeDurationMs <= 0L) {
+                return fadeTo
             }
 
-            CameraPayload.FADE_OUT -> {
-                if (fadeTo == 0f && fadeAlpha(now) <= 0f) return // затемнения не было
-                val ms = if (payload.ticks < 0) lastFadeInMs else payload.ticks * 50L
-                startFade(0f, ms)
-            }
+            val progress = (
+                    (now - fadeStart) / fadeDurationMs.toFloat()
+                    ).coerceIn(0f, 1f)
 
-            CameraPayload.BIG -> {
-                big = Timed(payload.text, now, payload.ticks * 50L)
-                bigSmall = null
-                bigExpectsSmall = payload.flag
-            }
+            return fadeFrom + (fadeTo - fadeFrom) * progress
+        }
 
-            CameraPayload.SMALL -> {
-                val b = big
-                if (b != null && bigExpectsSmall && now - b.start < b.durationMs) {
-                    bigSmall = payload.text          // встаёт под большой текст, время общее
+        fun startFade(to: Float, durationMs: Long, now: Long) {
+            fadeFrom = fadeAlpha(now)
+            fadeTo = to
+            fadeStart = now
+            fadeDurationMs = durationMs
+        }
+
+        fun cleanupExpiredTexts(now: Long) {
+            big?.let {
+                if (now - it.start >= it.durationMs) {
+                    big = null
+                    bigSmall = null
                     bigExpectsSmall = false
-                } else {
-                    solo = Timed(payload.text, now, payload.ticks * 50L)
                 }
             }
 
-            CameraPayload.RESET -> clear()
+            solo?.let {
+                if (now - it.start >= it.durationMs) {
+                    solo = null
+                }
+            }
+        }
+
+        fun isIdle(now: Long): Boolean {
+            return big == null &&
+                    solo == null &&
+                    fadeTo == 0f &&
+                    fadeAlpha(now) <= 0f
         }
     }
 
-    fun clear() {
-        fadeFrom = 0f
-        fadeTo = 0f
-        fadeDurationMs = 0L
-        big = null
-        bigSmall = null
-        bigExpectsSmall = false
-        solo = null
+    private data class RenderBlock(
+        val bigLines: List<String>,
+        val smallLines: List<String>,
+        val bigAlpha: Float,
+        val smallAlpha: Float,
+        val bigStep: Int,
+        val smallStep: Int,
+        val gap: Int
+    ) {
+        val height: Int
+            get() =
+                bigLines.size * bigStep +
+                        gap +
+                        smallLines.size * smallStep
     }
 
-    private fun fadeAlpha(now: Long): Float {
-        if (fadeDurationMs <= 0L) return fadeTo
-        val t = ((now - fadeStart) / fadeDurationMs.toFloat()).coerceIn(0f, 1f)
-        return fadeFrom + (fadeTo - fadeFrom) * t
-    }
+    private const val BIG_SCALE = 4f
+    private const val SMALL_SCALE = 2f
 
-    private fun startFade(to: Float, ms: Long) {
+    private const val TEXT_FADE_IN_MS = 300L
+    private const val TEXT_FADE_OUT_MS = 500L
+
+    private const val BLOCK_GAP = 8
+    private const val MAX_WIDTH_RATIO = 0.8
+
+    /**
+     * Все активные экранные состояния.
+     *
+     * Ключ — projectName.
+     * Пустой ключ используется для скриптов без проекта.
+     */
+    private val states = linkedMapOf<String, ProjectState>()
+
+    /**
+     * Вызывается из сетевого обработчика на клиентской стороне.
+     */
+    fun receive(payload: CameraPayload) {
         val now = System.currentTimeMillis()
-        fadeFrom = fadeAlpha(now) // продолжаем с текущей яркости, без скачка
-        fadeTo = to
-        fadeStart = now
-        fadeDurationMs = ms
+        val projectKey = cameraOverlayProjectKey(payload.projectName)
+
+        if (payload.action == CameraPayload.RESET) {
+            resetCameraOverlayScope(
+                states,
+                payload.projectName
+            )
+            return
+        }
+
+        val state = states.getOrPut(projectKey) {
+            ProjectState()
+        }
+
+        when (payload.action) {
+
+            CameraPayload.FADE_IN -> {
+                val durationMs = payload.ticks * 50L
+
+                if (durationMs > 0) {
+                    state.lastFadeInMs = durationMs
+                }
+
+                state.startFade(
+                    to = 1f,
+                    durationMs = durationMs,
+                    now = now
+                )
+            }
+
+            CameraPayload.FADE_OUT -> {
+                if (
+                    state.fadeTo == 0f &&
+                    state.fadeAlpha(now) <= 0f
+                ) {
+                    return
+                }
+
+                val durationMs = if (payload.ticks < 0) {
+                    state.lastFadeInMs
+                } else {
+                    payload.ticks * 50L
+                }
+
+                state.startFade(
+                    to = 0f,
+                    durationMs = durationMs,
+                    now = now
+                )
+            }
+
+            CameraPayload.BIG -> {
+                state.big = Timed(
+                    text = payload.text,
+                    start = now,
+                    durationMs = payload.ticks * 50L
+                )
+
+                state.bigSmall = null
+                state.bigExpectsSmall = payload.flag
+            }
+
+            CameraPayload.SMALL -> {
+                val big = state.big
+
+                if (
+                    big != null &&
+                    state.bigExpectsSmall &&
+                    now - big.start < big.durationMs
+                ) {
+                    state.bigSmall = payload.text
+                    state.bigExpectsSmall = false
+                } else {
+                    state.solo = Timed(
+                        text = payload.text,
+                        start = now,
+                        durationMs = payload.ticks * 50L
+                    )
+                }
+            }
+        }
     }
 
-    private fun alphaOf(t: Timed, now: Long): Float {
-        val elapsed = now - t.start
-        val fadeIn = minOf(TEXT_FADE_IN_MS, t.durationMs / 3).coerceAtLeast(1)
-        val fadeOut = minOf(TEXT_FADE_OUT_MS, t.durationMs / 3).coerceAtLeast(1)
+    /**
+     * Полная очистка при отключении клиента от сервера.
+     */
+    fun clear() {
+        states.clear()
+    }
+
+    private fun alphaOf(timed: Timed, now: Long): Float {
+        val elapsed = now - timed.start
+
+        val fadeIn = minOf(
+            TEXT_FADE_IN_MS,
+            timed.durationMs / 3
+        ).coerceAtLeast(1)
+
+        val fadeOut = minOf(
+            TEXT_FADE_OUT_MS,
+            timed.durationMs / 3
+        ).coerceAtLeast(1)
+
         return when {
-            elapsed < fadeIn -> elapsed / fadeIn.toFloat()
-            elapsed > t.durationMs - fadeOut -> (t.durationMs - elapsed) / fadeOut.toFloat()
+            elapsed < fadeIn ->
+                elapsed / fadeIn.toFloat()
+
+            elapsed > timed.durationMs - fadeOut ->
+                (timed.durationMs - elapsed) / fadeOut.toFloat()
+
             else -> 1f
         }.coerceIn(0f, 1f)
     }
 
-    fun render(graphics: GuiGraphicsExtractor) {
-        val now = System.currentTimeMillis()
-        val mc = Minecraft.getInstance()
-        val screenW = mc.window.guiScaledWidth
-        val screenH = mc.window.guiScaledHeight
+    /**
+     * Возвращает максимальную интенсивность затемнения среди проектов.
+     *
+     * Благодаря этому cameraOUTEffect одного проекта
+     * не может снять затемнение другого проекта.
+     */
+    private fun combinedFadeAlpha(now: Long): Float =
+        states.values
+            .maxOfOrNull { it.fadeAlpha(now) }
+            ?: 0f
 
-        // 1) Чёрный экран — под текстом.
-        val fadeAlpha = (fadeAlpha(now) * 255).toInt().coerceIn(0, 255)
-        if (fadeAlpha > 0) graphics.fill(0, 0, screenW, screenH, fadeAlpha shl 24)
+    private fun buildRenderBlock(
+        state: ProjectState,
+        font: Font,
+        maxWidth: Float,
+        now: Long
+    ): RenderBlock? {
 
-        // 2) Убираем истёкшие тексты.
-        big?.let {
-            if (now - it.start >= it.durationMs) {
-                big = null
-                bigSmall = null
-                bigExpectsSmall = false
-            }
-        }
-        solo?.let { if (now - it.start >= it.durationMs) solo = null }
-
-        val bigNow = big
-        val soloNow = solo
-        val attachedSmall = bigSmall
+        val bigNow = state.big
+        val soloNow = state.solo
+        val attachedSmall = state.bigSmall
 
         val smallText: String?
         val smallAlpha: Float
+
         when {
             bigNow != null && attachedSmall != null -> {
                 smallText = attachedSmall
                 smallAlpha = alphaOf(bigNow, now)
             }
+
             soloNow != null -> {
                 smallText = soloNow.text
                 smallAlpha = alphaOf(soloNow, now)
             }
+
             else -> {
                 smallText = null
                 smallAlpha = 0f
             }
         }
 
+        val bigLines = if (bigNow != null) {
+            wrap(
+                font,
+                bigNow.text,
+                (maxWidth / BIG_SCALE).toInt()
+            )
+        } else {
+            emptyList()
+        }
+
+        val smallLines = if (smallText != null) {
+            wrap(
+                font,
+                smallText,
+                (maxWidth / SMALL_SCALE).toInt()
+            )
+        } else {
+            emptyList()
+        }
+
+        if (bigLines.isEmpty() && smallLines.isEmpty()) {
+            return null
+        }
+
+        val bigStep = if (bigLines.isNotEmpty()) {
+            ((font.lineHeight + 2) * BIG_SCALE).toInt()
+        } else {
+            0
+        }
+
+        val smallStep = if (smallLines.isNotEmpty()) {
+            ((font.lineHeight + 2) * SMALL_SCALE).toInt()
+        } else {
+            0
+        }
+
+        val gap = if (
+            bigLines.isNotEmpty() &&
+            smallLines.isNotEmpty()
+        ) {
+            BLOCK_GAP
+        } else {
+            0
+        }
+
+        val bigAlpha = bigNow?.let {
+            alphaOf(it, now)
+        } ?: 0f
+
+        return RenderBlock(
+            bigLines = bigLines,
+            smallLines = smallLines,
+            bigAlpha = bigAlpha,
+            smallAlpha = smallAlpha,
+            bigStep = bigStep,
+            smallStep = smallStep,
+            gap = gap
+        )
+    }
+
+    fun render(graphics: GuiGraphicsExtractor) {
+        val now = System.currentTimeMillis()
+
+        val mc = Minecraft.getInstance()
+        val screenW = mc.window.guiScaledWidth
+        val screenH = mc.window.guiScaledHeight
+
+        // 1. Общий чёрный экран.
+        val fadeAlpha = (
+                combinedFadeAlpha(now) * 255
+                ).toInt().coerceIn(0, 255)
+
+        if (fadeAlpha > 0) {
+            graphics.fill(
+                0,
+                0,
+                screenW,
+                screenH,
+                fadeAlpha shl 24
+            )
+        }
+
+        // 2. Удаляем завершившиеся текстовые состояния.
+        states.values.forEach {
+            it.cleanupExpiredTexts(now)
+        }
+
+        // 3. Формируем отдельный текстовый блок для каждого проекта.
         val font = mc.font
         val maxWidth = screenW * MAX_WIDTH_RATIO
-        val bigLines = if (bigNow != null) wrap(font, bigNow.text, (maxWidth / BIG_SCALE).toInt()) else emptyList()
-        val smallLines = if (smallText != null) wrap(font, smallText, (maxWidth / SMALL_SCALE).toInt()) else emptyList()
-        if (bigLines.isEmpty() && smallLines.isEmpty()) return
 
-        val bigStep = ((font.lineHeight + 2) * BIG_SCALE).toInt()
-        val smallStep = ((font.lineHeight + 2) * SMALL_SCALE).toInt()
-        val bigHeight = bigLines.size * bigStep
-        val smallHeight = smallLines.size * smallStep
-        val gap = if (bigHeight > 0 && smallHeight > 0) BLOCK_GAP else 0
-
-        // Весь блок (большой + мелкий) центрируется по вертикали.
-        var y = screenH / 2 - (bigHeight + gap + smallHeight) / 2
-
-        val bigAlpha = if (bigNow != null) alphaOf(bigNow, now) else 0f
-        for (line in bigLines) {
-            drawScaled(graphics, font, line, screenW / 2, y, BIG_SCALE, bigAlpha)
-            y += bigStep
+        val blocks = states.values.mapNotNull { state ->
+            buildRenderBlock(
+                state = state,
+                font = font,
+                maxWidth = maxWidth,
+                now = now
+            )
         }
-        y += gap
-        for (line in smallLines) {
-            drawScaled(graphics, font, line, screenW / 2, y, SMALL_SCALE, smallAlpha)
-            y += smallStep
+
+        // 4. Удаляем полностью неактивные состояния.
+        states.entries.removeIf { entry ->
+            entry.value.isIdle(now)
+        }
+
+        if (blocks.isEmpty()) {
+            return
+        }
+
+        // 5. Вычисляем общую высоту всех блоков.
+        val totalBlocksHeight = blocks.sumOf {
+            it.height
+        }
+
+        val totalGaps = BLOCK_GAP * (blocks.size - 1)
+
+        val totalHeight = totalBlocksHeight + totalGaps
+
+        var y = screenH / 2 - totalHeight / 2
+
+        // 6. Рендерим блоки проектов друг под другом.
+        for (block in blocks) {
+
+            for (line in block.bigLines) {
+                drawScaled(
+                    graphics = graphics,
+                    font = font,
+                    text = line,
+                    centerX = screenW / 2,
+                    y = y,
+                    scale = BIG_SCALE,
+                    alpha = block.bigAlpha
+                )
+
+                y += block.bigStep
+            }
+
+            y += block.gap
+
+            for (line in block.smallLines) {
+                drawScaled(
+                    graphics = graphics,
+                    font = font,
+                    text = line,
+                    centerX = screenW / 2,
+                    y = y,
+                    scale = SMALL_SCALE,
+                    alpha = block.smallAlpha
+                )
+
+                y += block.smallStep
+            }
+
+            y += BLOCK_GAP
         }
     }
 
@@ -178,30 +441,66 @@ object CameraOverlay {
         scale: Float,
         alpha: Float
     ) {
-        val a = (alpha * 255).toInt()
-        if (a < 8) return // при очень малой альфе ванильный рендер текста считает его непрозрачным
+        val a = (alpha * 255)
+            .toInt()
+            .coerceIn(0, 255)
+
+        if (a < 8) {
+            return
+        }
 
         val pose = graphics.pose()
+
         pose.pushMatrix()
-        pose.translate(centerX.toFloat(), y.toFloat())
+        pose.translate(
+            centerX.toFloat(),
+            y.toFloat()
+        )
         pose.scale(scale, scale)
-        graphics.text(font, text, -font.width(text) / 2, 0, (a shl 24) or 0xFFFFFF, true)
+
+        graphics.text(
+            font,
+            text,
+            -font.width(text) / 2,
+            0,
+            (a shl 24) or 0xFFFFFF,
+            true
+        )
+
         pose.popMatrix()
     }
 
-    private fun wrap(font: Font, text: String, maxWidth: Int): List<String> {
+    private fun wrap(
+        font: Font,
+        text: String,
+        maxWidth: Int
+    ): List<String> {
+
         val lines = mutableListOf<String>()
         var current = StringBuilder()
+
         for (word in text.split(" ")) {
-            val candidate = if (current.isEmpty()) word else "$current $word"
-            if (font.width(candidate) > maxWidth && current.isNotEmpty()) {
+            val candidate = if (current.isEmpty()) {
+                word
+            } else {
+                "$current $word"
+            }
+
+            if (
+                font.width(candidate) > maxWidth &&
+                current.isNotEmpty()
+            ) {
                 lines.add(current.toString())
                 current = StringBuilder(word)
             } else {
                 current = StringBuilder(candidate)
             }
         }
-        if (current.isNotEmpty()) lines.add(current.toString())
+
+        if (current.isNotEmpty()) {
+            lines.add(current.toString())
+        }
+
         return lines
     }
 }
