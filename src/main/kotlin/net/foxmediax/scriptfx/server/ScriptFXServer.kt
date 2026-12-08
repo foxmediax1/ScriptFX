@@ -40,6 +40,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.permissions.Permissions
 import net.minecraft.world.InteractionResult
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents
+import net.foxmediax.scriptfx.npc.NpcPersistentIndex
 
 object ScriptFXServer : ModInitializer {
 
@@ -235,6 +236,7 @@ object ScriptFXServer : ModInitializer {
             // Статическая runtime-карта не должна переходить
             // из одного мира в другой в том же процессе JVM.
             NpcRuntime.clear()
+            NpcPersistentIndex.unload(server)
 
             StatesManager.save()
 
