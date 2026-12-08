@@ -23,6 +23,14 @@ object TriggerManager {
 
     private val activationTracker = TriggerActivationTracker()
 
+    /**
+     * Триггеры, зарегистрированные из JSON TriggerRegistry.
+     *
+     * Хранятся отдельно, чтобы обновление JSON-реестра
+     * не удаляло триггеры, пришедшие из .sfxs.
+     */
+    private val registryTriggers = mutableListOf<Trigger>()
+
     private val wasDragonPresent =
         HashMap<ServerLevel, Boolean>()
 
@@ -39,6 +47,7 @@ object TriggerManager {
         worldStarts.clear()
         globalPlay.clear()
 
+        registryTriggers.clear()
         activationTracker.clear()
 
         wasDragonPresent.clear()
@@ -49,17 +58,67 @@ object TriggerManager {
     }
 
     fun register(trigger: Trigger) {
+        addTriggerInternal(trigger)
+    }
+
+    /**
+     * Заменяет только набор триггеров JSON-реестра.
+     *
+     * Триггеры, зарегистрированные через TriggerParser.registerAll(),
+     * остаются нетронутыми.
+     */
+    fun replaceRegistryTriggers(triggers: Collection<Trigger>) {
+        registryTriggers.toList().forEach { oldTrigger ->
+            removeTriggerInternal(oldTrigger)
+            activationTracker.removeTrigger(oldTrigger)
+        }
+
+        registryTriggers.clear()
+
+        for (trigger in triggers) {
+            addTriggerInternal(trigger)
+            registryTriggers.add(trigger)
+        }
+    }
+
+    private fun addTriggerInternal(trigger: Trigger) {
         when (trigger) {
-            is Trigger.Checkpoint ->
+            is Trigger.Checkpoint -> {
                 checkpoints.add(trigger)
+            }
 
-            is Trigger.WorldStart ->
+            is Trigger.WorldStart -> {
                 worldStarts.add(trigger)
+            }
 
-            is Trigger.GlobalPlay ->
+            is Trigger.GlobalPlay -> {
                 globalPlay
                     .getOrPut(trigger.event) { mutableListOf() }
                     .add(trigger)
+            }
+        }
+    }
+
+    private fun removeTriggerInternal(trigger: Trigger) {
+        when (trigger) {
+            is Trigger.Checkpoint -> {
+                checkpoints.removeAll { it === trigger }
+            }
+
+            is Trigger.WorldStart -> {
+                worldStarts.removeAll { it === trigger }
+            }
+
+            is Trigger.GlobalPlay -> {
+                val eventTriggers = globalPlay[trigger.event]
+                    ?: return
+
+                eventTriggers.removeAll { it === trigger }
+
+                if (eventTriggers.isEmpty()) {
+                    globalPlay.remove(trigger.event)
+                }
+            }
         }
     }
 
