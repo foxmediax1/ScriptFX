@@ -17,14 +17,19 @@ data class NpcDialogSession(
 )
 
 /**
+ * Информация о диалоге, отменённом из-за удаления NPC.
+ */
+data class NpcDialogCancellation(
+    val playerId: UUID,
+    val sessionId: Long
+)
+
+/**
  * Ожидания ответов NPC-диалогов.
  *
  * Каждый диалог получает уникальный sessionId.
  * Ответ клиента принимается только для актуальной сессии
  * конкретного игрока.
- *
- * Это не позволяет ответу из диалога одного проекта
- * завершить ожидание другого сценария.
  */
 object NpcDialogWait {
 
@@ -114,6 +119,34 @@ object NpcDialogWait {
     ): Boolean =
         activeByPlayer[playerId] == sessionId &&
                 sessions[sessionId]?.playerId == playerId
+
+    /**
+     * Отменяет незавершённые диалоги указанного NPC.
+     *
+     * Сессии не удаляются сразу: ScriptRunner должен получить
+     * результат 0 и самостоятельно выполнить finish().
+     *
+     * Уже завершённые диалоги не изменяются, чтобы не
+     * перезаписать ответ, который игрок успел отправить.
+     */
+    @Synchronized
+    fun cancelForNpc(npcUuid: UUID): List<NpcDialogCancellation> {
+        val cancellations = mutableListOf<NpcDialogCancellation>()
+
+        sessions.forEach { (sessionId, wait) ->
+            if (wait.npcUuid == npcUuid && !wait.resolved) {
+                wait.button = 0
+                wait.resolved = true
+
+                cancellations += NpcDialogCancellation(
+                    playerId = wait.playerId,
+                    sessionId = sessionId
+                )
+            }
+        }
+
+        return cancellations
+    }
 
     /**
      * Удаляет сессию.
