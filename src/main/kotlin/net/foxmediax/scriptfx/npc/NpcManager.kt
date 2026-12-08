@@ -6,6 +6,33 @@ import net.minecraft.world.entity.EntitySpawnReason
 
 object NpcManager {
 
+    /**
+     * Очищает runtime-запись после смерти NPC.
+     *
+     * Поиск выполняется по UUID, а не только по ID:
+     * смерть старой сущности не удалит состояние новой.
+     */
+    fun onEntityDeath(entity: ScriptNpcEntity): Boolean {
+        val id = entity.npcId.trim()
+
+        if (id.isEmpty()) {
+            return false
+        }
+
+        val removed = NpcRuntime.removeIfEntityMatches(
+            id = id,
+            entityUuid = entity.uuid
+        )
+
+        if (removed) {
+            ScriptFXLog.info(
+                "NPC '$id' погиб, runtime-состояние удалено " +
+                        "project=${entity.projectName.ifBlank { "legacy" }}"
+            )
+        }
+
+        return removed
+    }
 
     fun spawn(
         level: ServerLevel,
@@ -134,13 +161,15 @@ object NpcManager {
 
 
 
+
     fun despawn(
         level: ServerLevel,
         id: String,
         projectName: String? = null
     ): Boolean {
         val scopedProject = projectName
-            ?.takeIf { it.isNotBlank() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
         val state = if (scopedProject != null) {
             NpcRuntime.get(scopedProject, id)
@@ -148,18 +177,34 @@ object NpcManager {
             NpcRuntime.get(id)
         }
 
-        val entityFromState = state?.let {
-            level.getEntity(it.entityUuid) as? ScriptNpcEntity
+        // NPC может находиться в любом измерении сервера.
+        val serverLevels = level.server.allLevels
+
+        val entityFromState = state?.let { runtimeState ->
+            serverLevels
+                .asSequence()
+                .mapNotNull { currentLevel ->
+                    currentLevel.getEntity(runtimeState.entityUuid)
+                            as? ScriptNpcEntity
+                }
+                .firstOrNull()
         }
 
-        val candidates = level.getAllEntities()
+        val expectedProject = scopedProject
+            ?: state?.projectName?.takeIf { it.isNotEmpty() }
+
+        val candidates = serverLevels
+            .asSequence()
+            .flatMap { currentLevel ->
+                currentLevel.getAllEntities().asSequence()
+            }
             .filterIsInstance<ScriptNpcEntity>()
-            .filter {
-                it.npcId == id &&
+            .filter { entity ->
+                entity.npcId == id &&
                         (
-                                scopedProject == null ||
-                                        it.projectName == scopedProject ||
-                                        it.projectName.isBlank()
+                                expectedProject == null ||
+                                        entity.projectName == expectedProject ||
+                                        entity.projectName.isBlank()
                                 )
             }
             .toList()
@@ -199,6 +244,7 @@ object NpcManager {
 
 
 
+
     fun despawnAll(
         server: net.minecraft.server.MinecraftServer
     ): Int {
@@ -232,7 +278,8 @@ object NpcManager {
         projectName: String? = null
     ): Boolean {
         val scopedProject = projectName
-            ?.takeIf { it.isNotBlank() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
         val state = if (scopedProject != null) {
             NpcRuntime.get(scopedProject, id)
@@ -245,20 +292,51 @@ object NpcManager {
             return false
         }
 
-        val entity = level.getEntity(state.entityUuid)
-                as? ScriptNpcEntity
-            ?: level.getAllEntities()
+        val serverLevels = level.server.allLevels
+
+        // Сначала ищем точную сущность по UUID во всех измерениях.
+        val entityFromState = serverLevels
+            .asSequence()
+            .mapNotNull { currentLevel ->
+                currentLevel.getEntity(state.entityUuid)
+                        as? ScriptNpcEntity
+            }
+            .firstOrNull()
+            ?.takeIf { entity ->
+                entity.npcId == id &&
+                        (
+                                scopedProject == null ||
+                                        entity.projectName == scopedProject ||
+                                        entity.projectName.isBlank()
+                                )
+            }
+
+        val expectedProject = scopedProject
+            ?: state.projectName.takeIf { it.isNotEmpty() }
+
+        // Запасной поиск по ID и проекту также охватывает все измерения.
+        val entity = entityFromState
+            ?: serverLevels
+                .asSequence()
+                .flatMap { currentLevel ->
+                    currentLevel.getAllEntities().asSequence()
+                }
                 .filterIsInstance<ScriptNpcEntity>()
-                .filter {
-                    it.npcId == id &&
+                .filter { candidate ->
+                    candidate.npcId == id &&
                             (
-                                    scopedProject == null ||
-                                            it.projectName == scopedProject ||
-                                            it.projectName.isBlank()
+                                    expectedProject == null ||
+                                            candidate.projectName == expectedProject ||
+                                            candidate.projectName.isBlank()
                                     )
                 }
                 .singleOrNull()
-            ?: return false
+            ?: run {
+                ScriptFXLog.warn(
+                    "npc_repack: сущность '$id' не найдена ни в одном измерении"
+                )
+                return false
+            }
 
         var i = 0
 
