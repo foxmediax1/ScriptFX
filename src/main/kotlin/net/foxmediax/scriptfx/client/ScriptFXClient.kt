@@ -178,6 +178,8 @@ object ScriptFXClient : ClientModInitializer {
             HudRuntime.clear()
             HudOverlay.clearTextures()
 
+            NpcInteractClient.clearListenSession()
+
             triedEnableCustomsPack = false
             AaaParticleBridge.clearPreloadCache()
         }
@@ -213,10 +215,16 @@ object ScriptFXClient : ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(
             NpcInteractListenPayload.TYPE
         ) { payload, _ ->
-            NpcInteractClient.setListenKey(
-                keyName = payload.key,
-                sessionId = payload.sessionId
-            )
+            if (payload.key.isBlank()) {
+                NpcInteractClient.clearListenSession(
+                    payload.sessionId
+                )
+            } else {
+                NpcInteractClient.setListenKey(
+                    keyName = payload.key,
+                    sessionId = payload.sessionId
+                )
+            }
         }
 
         ClientPlayNetworking.registerGlobalReceiver(
