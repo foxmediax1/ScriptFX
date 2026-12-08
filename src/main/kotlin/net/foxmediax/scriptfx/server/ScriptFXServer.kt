@@ -7,6 +7,7 @@ import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.UseItemCallback
@@ -21,6 +22,7 @@ import net.foxmediax.scriptfx.network.NpcInteractKeyPayload
 import net.foxmediax.scriptfx.npc.NpcDialogWait
 import net.foxmediax.scriptfx.npc.NpcInteractWait
 import net.foxmediax.scriptfx.npc.NpcManager
+import net.foxmediax.scriptfx.npc.NpcPersistentIndex
 import net.foxmediax.scriptfx.npc.NpcRuntime
 import net.foxmediax.scriptfx.npc.ScriptNpcEntity
 import net.foxmediax.scriptfx.quest.QuestManager
@@ -39,8 +41,6 @@ import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.permissions.Permissions
 import net.minecraft.world.InteractionResult
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents
-import net.foxmediax.scriptfx.npc.NpcPersistentIndex
 
 object ScriptFXServer : ModInitializer {
 
@@ -57,6 +57,18 @@ object ScriptFXServer : ModInitializer {
         ServerEntityEvents.ENTITY_LOAD.register { entity, _ ->
             if (entity is ScriptNpcEntity) {
                 NpcManager.restoreRuntimeState(entity)
+            }
+        }
+
+        ServerEntityEvents.ENTITY_UNLOAD.register { entity, _ ->
+            if (
+                entity is ScriptNpcEntity &&
+                entity.isAlive &&
+                !entity.isRemoved
+            ) {
+                // Событие вызывается до удаления сущности из ServerLevel.
+                // Сохраняем координаты последнего известного чанка NPC.
+                NpcPersistentIndex.registerLoadedEntity(entity)
             }
         }
 
@@ -141,6 +153,7 @@ object ScriptFXServer : ModInitializer {
                         }
                     }
             }
+
             NpcInteractWait.clearPlayer(handler.player.uuid)
 
             TriggerManager.onPlayerLeave(handler.player.uuid)
@@ -191,7 +204,6 @@ object ScriptFXServer : ModInitializer {
             CutsceneManager.onInterrupt(context.player())
         }
 
-
         ServerPlayNetworking.registerGlobalReceiver(
             NpcInteractKeyPayload.TYPE
         ) { payload, context ->
@@ -201,7 +213,6 @@ object ScriptFXServer : ModInitializer {
                 key = payload.key
             )
         }
-
 
         ServerPlayNetworking.registerGlobalReceiver(
             NpcDialogChoicePayload.TYPE
@@ -357,7 +368,9 @@ object ScriptFXServer : ModInitializer {
         }
     }
 
-    private fun cameraReset(source: CommandSourceStack): Int {
+    private fun cameraReset(
+        source: CommandSourceStack
+    ): Int {
         CameraCommands.reset(source.server)
 
         source.sendSuccess(
@@ -437,7 +450,9 @@ object ScriptFXServer : ModInitializer {
         }
     }
 
-    private fun stopAllScripts(source: CommandSourceStack): Int {
+    private fun stopAllScripts(
+        source: CommandSourceStack
+    ): Int {
         CameraCommands.reset(source.server)
         CutsceneManager.endAll(source.server)
 
@@ -461,23 +476,60 @@ object ScriptFXServer : ModInitializer {
         return stopped
     }
 
-    private fun killAllNpcs(source: CommandSourceStack): Int {
-        val count = NpcManager.despawnAll(source.server)
+    private fun killAllNpcs(
+        source: CommandSourceStack
+    ): Int {
+        val report = NpcManager.despawnAllDetailed(
+            source.server
+        )
 
-        return if (count > 0) {
-            source.sendSuccess(
-                { Component.literal("Удалено NPC: $count") },
-                true
-            )
-            count
-        } else {
-            source.sendFailure(
-                Component.literal("В мире нет ScriptFX NPC")
-            )
-            0
+        return when {
+            report.hasChanges -> {
+                val message = buildString {
+                    append("Удалено NPC: ${report.removedEntities}")
+
+                    if (report.cleanedIndexRecords > 0) {
+                        append(
+                            ", очищено устаревших записей: " +
+                                    report.cleanedIndexRecords
+                        )
+                    }
+
+                    if (report.unresolvedRecords > 0) {
+                        append(
+                            ", не обработано записей: " +
+                                    report.unresolvedRecords
+                        )
+                    }
+                }
+
+                source.sendSuccess(
+                    { Component.literal(message) },
+                    true
+                )
+
+                report.removedEntities.coerceAtLeast(1)
+            }
+
+            report.unresolvedRecords > 0 -> {
+                source.sendFailure(
+                    Component.literal(
+                        "Не удалось удалить все NPC. " +
+                                "Не обработано записей: " +
+                                report.unresolvedRecords
+                    )
+                )
+                0
+            }
+
+            else -> {
+                source.sendFailure(
+                    Component.literal("В мире нет ScriptFX NPC")
+                )
+                0
+            }
         }
     }
-
 
     private fun killOneNpc(
         ctx: CommandContext<CommandSourceStack>
@@ -495,50 +547,61 @@ object ScriptFXServer : ModInitializer {
             return 0
         }
 
-        val server = source.server
+        val report = NpcManager.despawnById(
+            source.server,
+            id
+        )
 
-        val entities = server.allLevels
-            .flatMap { level ->
-                level.getAllEntities()
-                    .filterIsInstance<ScriptNpcEntity>()
-                    .filter { it.npcId == id }
-            }
-            .distinctBy { it.uuid }
-
-        entities.forEach { entity ->
-            NpcManager.cancelDialogForEntity(entity)
-
-            NpcPersistentIndex.removeIfMatches(
-                server,
-                entity.projectName.trim(),
-                entity.npcId.trim(),
-                entity.uuid
-            )
-
-            entity.discard()
-        }
-
-        // Административная команда удаляет все проекты с этим ID.
-        val removedStates = NpcRuntime.removeAll(id)
-
-        val removed = entities.size
-
-        return if (removed > 0 || removedStates.isNotEmpty()) {
-            source.sendSuccess(
-                {
-                    Component.literal(
-                        "NPC '$id' удалён (экземпляров: $removed)"
+        return when {
+            report.hasChanges -> {
+                val message = buildString {
+                    append(
+                        "NPC '$id': удалено сущностей " +
+                                report.removedEntities
                     )
-                },
-                true
-            )
-            1
-        } else {
-            source.sendFailure(
-                Component.literal("NPC '$id' не найден в мире")
-            )
-            0
+
+                    if (report.cleanedIndexRecords > 0) {
+                        append(
+                            ", очищено устаревших записей: " +
+                                    report.cleanedIndexRecords
+                        )
+                    }
+
+                    if (report.unresolvedRecords > 0) {
+                        append(
+                            ", не обработано записей: " +
+                                    report.unresolvedRecords
+                        )
+                    }
+                }
+
+                source.sendSuccess(
+                    { Component.literal(message) },
+                    true
+                )
+
+                report.removedEntities.coerceAtLeast(1)
+            }
+
+            report.unresolvedRecords > 0 -> {
+                source.sendFailure(
+                    Component.literal(
+                        "Удаление NPC '$id' не завершено. " +
+                                "Не обработано записей: " +
+                                report.unresolvedRecords
+                    )
+                )
+                0
+            }
+
+            else -> {
+                source.sendFailure(
+                    Component.literal(
+                        "NPC '$id' не найден в мире"
+                    )
+                )
+                0
+            }
         }
     }
-
 }
