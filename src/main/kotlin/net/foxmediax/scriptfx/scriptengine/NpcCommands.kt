@@ -185,11 +185,33 @@ object NpcCommands {
             )
 
             CommandResult.WaitUntil {
-                if (NpcInteractWait.isDone(session.id)) {
-                    NpcInteractWait.clear(session.id)
-                    true
-                } else {
+                if (!NpcInteractWait.isDone(session.id)) {
                     false
+                } else {
+                    val wasCurrent = NpcInteractWait.clear(session.id)
+
+                    if (wasCurrent) {
+                        val currentPlayer =
+                            ctx.server.playerList.getPlayer(player.uuid)
+
+                        if (
+                            currentPlayer != null &&
+                            ServerPlayNetworking.canSend(
+                                currentPlayer,
+                                net.foxmediax.scriptfx.network.NpcInteractListenPayload.TYPE
+                            )
+                        ) {
+                            ServerPlayNetworking.send(
+                                currentPlayer,
+                                net.foxmediax.scriptfx.network.NpcInteractListenPayload(
+                                    key = "",
+                                    sessionId = session.id
+                                )
+                            )
+                        }
+                    }
+
+                    true
                 }
             }
         }
