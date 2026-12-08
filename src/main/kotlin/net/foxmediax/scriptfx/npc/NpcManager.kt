@@ -3,6 +3,8 @@ package net.foxmediax.scriptfx.npc
 import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.EntitySpawnReason
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking
+import net.foxmediax.scriptfx.network.NpcDialogCancelPayload
 
 object NpcManager {
 
@@ -13,6 +15,8 @@ object NpcManager {
      * смерть старой сущности не удалит состояние новой.
      */
     fun onEntityDeath(entity: ScriptNpcEntity): Boolean {
+        cancelDialogForEntity(entity)
+
         val id = entity.npcId.trim()
 
         if (id.isEmpty()) {
@@ -159,8 +163,38 @@ object NpcManager {
         return true
     }
 
+    /**
+     * Завершает активные диалоги, связанные с конкретной сущностью NPC,
+     * и отправляет клиентам адресную команду закрытия окна.
+     */
+    fun cancelDialogForEntity(entity: ScriptNpcEntity) {
+        val cancellations = NpcDialogWait.cancelForNpc(entity.uuid)
 
+        if (cancellations.isEmpty()) {
+            return
+        }
 
+        val serverLevel = entity.level() as? ServerLevel ?: return
+        val server = serverLevel.server
+
+        cancellations.forEach { cancellation ->
+            val player = server.playerList.getPlayer(
+                cancellation.playerId
+            ) ?: return@forEach
+
+            if (
+                ServerPlayNetworking.canSend(
+                    player,
+                    NpcDialogCancelPayload.TYPE
+                )
+            ) {
+                ServerPlayNetworking.send(
+                    player,
+                    NpcDialogCancelPayload(cancellation.sessionId)
+                )
+            }
+        }
+    }
 
     fun despawn(
         level: ServerLevel,
@@ -233,6 +267,7 @@ object NpcManager {
             NpcRuntime.remove(id)
         }
 
+        entity?.let(::cancelDialogForEntity)
         entity?.discard()
 
         ScriptFXLog.info(
@@ -241,9 +276,6 @@ object NpcManager {
 
         return true
     }
-
-
-
 
     fun despawnAll(
         server: net.minecraft.server.MinecraftServer
@@ -255,8 +287,9 @@ object NpcManager {
             }
             .distinctBy { it.uuid }
 
-        entities.forEach {
-            it.discard()
+        entities.forEach { entity ->
+            cancelDialogForEntity(entity)
+            entity.discard()
         }
 
         val removedCount = entities.size
@@ -269,7 +302,6 @@ object NpcManager {
 
         return removedCount
     }
-
 
     fun repack(
         level: ServerLevel,
