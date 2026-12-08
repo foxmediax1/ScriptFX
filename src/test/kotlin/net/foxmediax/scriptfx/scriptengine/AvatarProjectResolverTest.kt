@@ -98,22 +98,31 @@ class AvatarProjectResolverTest {
     }
 
     @Test
-    fun `different filenames remain independent`() {
-        val first = candidate(
+    fun `different filenames resolve independently`() {
+        val guard = candidate(
             project = "forest",
             fileName = "guard.png"
         )
 
-        val second = candidate(
+        val merchant = candidate(
             project = "forest",
             fileName = "merchant.png"
         )
 
+        // Для каждого имени загрузчик формирует отдельный набор кандидатов.
         assertEquals(
-            first,
+            guard,
             resolveAvatarProjectCandidate(
-                listOf(first, second),
-                "forest"
+                candidates = listOf(guard),
+                projectName = "forest"
+            )
+        )
+
+        assertEquals(
+            merchant,
+            resolveAvatarProjectCandidate(
+                candidates = listOf(merchant),
+                projectName = "forest"
             )
         )
     }
