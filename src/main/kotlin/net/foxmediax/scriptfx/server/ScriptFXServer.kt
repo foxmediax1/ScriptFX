@@ -134,6 +134,7 @@ object ScriptFXServer : ModInitializer {
                         }
                     }
             }
+            NpcInteractWait.clearPlayer(handler.player.uuid)
 
             TriggerManager.onPlayerLeave(handler.player.uuid)
             QuestManager.onLeave(handler.player.uuid)
@@ -177,14 +178,17 @@ object ScriptFXServer : ModInitializer {
             CutsceneManager.onInterrupt(context.player())
         }
 
+
         ServerPlayNetworking.registerGlobalReceiver(
             NpcInteractKeyPayload.TYPE
         ) { payload, context ->
             NpcInteractWait.notifyKey(
-                context.player().uuid,
-                payload.key
+                playerId = context.player().uuid,
+                sessionId = payload.sessionId,
+                key = payload.key
             )
         }
+
 
         ServerPlayNetworking.registerGlobalReceiver(
             NpcDialogChoicePayload.TYPE
