@@ -7,6 +7,7 @@ import com.google.gson.reflect.TypeToken
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.storage.LevelResource
+import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -14,7 +15,6 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
-import net.foxmediax.scriptfx.scriptengine.ScriptFXLog
 
 internal data class NpcPersistentKey(
     val projectName: String,
@@ -25,7 +25,9 @@ internal data class NpcPersistentRecord(
     val projectName: String,
     val npcId: String,
     val entityUuid: String,
-    val dimension: String
+    val dimension: String,
+    val chunkX: Int? = null,
+    val chunkZ: Int? = null
 )
 
 internal enum class NpcPersistentRegistration {
@@ -54,6 +56,17 @@ internal class NpcPersistentIndexStore {
         records[NpcPersistentKey(projectName, npcId)]
 
     @Synchronized
+    fun findAll(
+        npcId: String? = null
+    ): List<NpcPersistentRecord> =
+        records.values
+            .filter { npcId == null || it.npcId == npcId }
+            .sortedWith(
+                compareBy<NpcPersistentRecord> { it.projectName }
+                    .thenBy { it.npcId }
+            )
+
+    @Synchronized
     fun register(
         record: NpcPersistentRecord
     ): NpcPersistentRegistration {
@@ -73,7 +86,11 @@ internal class NpcPersistentIndexStore {
             return NpcPersistentRegistration.CONFLICT
         }
 
-        if (existing.dimension != record.dimension) {
+        if (
+            existing.dimension != record.dimension ||
+            existing.chunkX != record.chunkX ||
+            existing.chunkZ != record.chunkZ
+        ) {
             records[key] = record
             return NpcPersistentRegistration.UPDATED
         }
@@ -99,7 +116,9 @@ internal class NpcPersistentIndexStore {
     }
 
     @Synchronized
-    fun removeAll(npcId: String): List<NpcPersistentRecord> {
+    fun removeAll(
+        npcId: String
+    ): List<NpcPersistentRecord> {
         val matches = records.filterKeys {
             it.npcId == npcId
         }
@@ -110,7 +129,9 @@ internal class NpcPersistentIndexStore {
     }
 
     @Synchronized
-    fun replaceAll(values: Iterable<NpcPersistentRecord>) {
+    fun replaceAll(
+        values: Iterable<NpcPersistentRecord>
+    ) {
         records.clear()
 
         values.forEach { raw ->
@@ -118,7 +139,9 @@ internal class NpcPersistentIndexStore {
                 projectName = raw.projectName.orEmpty().trim(),
                 npcId = raw.npcId.orEmpty().trim(),
                 entityUuid = raw.entityUuid.orEmpty().trim(),
-                dimension = raw.dimension.orEmpty().trim()
+                dimension = raw.dimension.orEmpty().trim(),
+                chunkX = raw.chunkX,
+                chunkZ = raw.chunkZ
             )
 
             if (
@@ -185,7 +208,9 @@ internal object NpcPersistentIndex {
      * до SERVER_STARTED.
      */
     @Synchronized
-    private fun ensureLoaded(server: MinecraftServer) {
+    private fun ensureLoaded(
+        server: MinecraftServer
+    ) {
         if (owner === server) {
             return
         }
@@ -240,12 +265,15 @@ internal object NpcPersistentIndex {
         entity: ScriptNpcEntity
     ): NpcPersistentRecord {
         val level = entity.level() as ServerLevel
+        val position = entity.blockPosition()
 
         return NpcPersistentRecord(
             projectName = entity.projectName.trim(),
             npcId = entity.npcId.trim(),
             entityUuid = entity.uuid.toString(),
-            dimension = level.dimension().identifier().toString()
+            dimension = level.dimension().identifier().toString(),
+            chunkX = position.x shr 4,
+            chunkZ = position.z shr 4
         )
     }
 
@@ -267,13 +295,28 @@ internal object NpcPersistentIndex {
     }
 
     /**
+     * Возвращает записи всех NPC либо только сущностей
+     * с указанным ID, включая выгруженные чанки.
+     */
+    @Synchronized
+    fun findAll(
+        server: MinecraftServer,
+        npcId: String? = null
+    ): List<NpcPersistentRecord> {
+        ensureLoaded(server)
+
+        return store.findAll(
+            npcId?.trim()?.takeIf { it.isNotEmpty() }
+        )
+    }
+
+    /**
      * Регистрирует NPC, который уже загружен из мира.
      *
      * Если запись отсутствовала, она восстанавливается.
      * Если UUID отличается от уже сохранённого, возвращается false.
      *
-     * Ошибка записи файла не удаляет уже существующую сущность:
-     * она будет повторно обнаружена при следующей загрузке чанка.
+     * При ошибке записи файла прежний индекс восстанавливается.
      */
     @Synchronized
     fun registerLoadedEntity(
@@ -290,6 +333,7 @@ internal object NpcPersistentIndex {
         ensureLoaded(level.server)
 
         val record = recordOf(entity)
+        val previous = store.snapshot()
 
         when (store.register(record)) {
             NpcPersistentRegistration.CONFLICT -> {
@@ -305,7 +349,10 @@ internal object NpcPersistentIndex {
 
             NpcPersistentRegistration.ADDED,
             NpcPersistentRegistration.UPDATED -> {
-                persistLocked()
+                if (!persistLocked()) {
+                    store.replaceAll(previous)
+                    return false
+                }
             }
 
             NpcPersistentRegistration.UNCHANGED -> Unit
@@ -333,6 +380,8 @@ internal object NpcPersistentIndex {
             return false
         }
 
+        val previous = store.snapshot()
+
         when (store.register(record)) {
             NpcPersistentRegistration.CONFLICT -> {
                 ScriptFXLog.warn(
@@ -348,21 +397,13 @@ internal object NpcPersistentIndex {
                 return true
             }
 
+            NpcPersistentRegistration.ADDED,
             NpcPersistentRegistration.UPDATED -> {
-                return persistLocked()
-            }
-
-            NpcPersistentRegistration.ADDED -> {
                 if (persistLocked()) {
                     return true
                 }
 
-                store.removeMatching(
-                    record.projectName,
-                    record.npcId,
-                    record.entityUuid
-                )
-
+                store.replaceAll(previous)
                 return false
             }
         }
@@ -429,7 +470,9 @@ internal object NpcPersistentIndex {
      * Очищает все записи текущего мира.
      */
     @Synchronized
-    fun clear(server: MinecraftServer) {
+    fun clear(
+        server: MinecraftServer
+    ) {
         ensureLoaded(server)
 
         val before = store.snapshot()
@@ -446,7 +489,9 @@ internal object NpcPersistentIndex {
      * Данные на диске остаются для следующего запуска мира.
      */
     @Synchronized
-    fun unload(server: MinecraftServer) {
+    fun unload(
+        server: MinecraftServer
+    ) {
         if (owner !== server) {
             return
         }
