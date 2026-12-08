@@ -301,4 +301,46 @@ class NpcRuntimeTest {
             NpcRuntime.clear()
         }
     }
+
+
+    @Test
+    fun `entity death removes only matching runtime entity`() =
+        withCleanRuntime {
+            val market = createState("market")
+            val forest = createState("forest")
+
+            NpcRuntime.put("market", "merchant", market)
+            NpcRuntime.put("forest", "merchant", forest)
+
+            // Устаревший UUID не должен удалять актуальную запись.
+            assertFalse(
+                NpcRuntime.removeIfEntityMatches(
+                    "merchant",
+                    UUID.randomUUID()
+                )
+            )
+
+            assertSame(
+                market,
+                NpcRuntime.get("market", "merchant")
+            )
+
+            // Смерть NPC из forest удаляет только его запись.
+            assertTrue(
+                NpcRuntime.removeIfEntityMatches(
+                    "merchant",
+                    forest.entityUuid
+                )
+            )
+
+            assertNull(
+                NpcRuntime.get("forest", "merchant")
+            )
+
+            assertSame(
+                market,
+                NpcRuntime.get("market", "merchant")
+            )
+        }
+
 }
