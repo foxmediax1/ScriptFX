@@ -104,7 +104,7 @@ object CameraOverlay {
     private const val TEXT_FADE_OUT_MS = 500L
 
     private const val BLOCK_GAP = 8
-    private const val MAX_WIDTH_RATIO = 0.8
+    private const val MAX_WIDTH_RATIO = 0.8f
 
     /**
      * Все активные экранные состояния.
