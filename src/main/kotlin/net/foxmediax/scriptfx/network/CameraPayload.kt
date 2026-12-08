@@ -1,3 +1,4 @@
+
 package net.foxmediax.scriptfx.network
 
 import io.netty.buffer.ByteBuf
@@ -8,15 +9,21 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 
 /**
  * Эффекты камеры, сервер -> клиент.
- * action — одна из констант ниже; text — текст (для BIG/SMALL);
- * ticks — длительность в тиках (для FADE_OUT значение -1 = "как у FADE_IN");
- * flag — для BIG: "за мной идёт cameraSMALLText" (+smalltext).
+ *
+ * action — одна из констант ниже;
+ * text — текст для BIG/SMALL;
+ * ticks — длительность в тиках;
+ * flag — для BIG: ожидается cameraSMALLText;
+ * projectName — проект, которому принадлежит эффект.
+ *
+ * Пустой projectName означает общую область.
  */
 data class CameraPayload(
     val action: String,
     val text: String,
     val ticks: Int,
-    val flag: Boolean
+    val flag: Boolean,
+    val projectName: String = ""
 ) : CustomPacketPayload {
 
     override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
@@ -36,6 +43,7 @@ data class CameraPayload(
             ByteBufCodecs.STRING_UTF8, CameraPayload::text,
             ByteBufCodecs.VAR_INT, CameraPayload::ticks,
             ByteBufCodecs.BOOL, CameraPayload::flag,
+            ByteBufCodecs.STRING_UTF8, CameraPayload::projectName,
             ::CameraPayload
         )
     }
