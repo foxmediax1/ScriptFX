@@ -60,6 +60,19 @@ object NpcRuntime {
     }
 
     /**
+     * Восстанавливает runtime-запись без перезаписи уже
+     * зарегистрированной сущности с тем же проектом и ID.
+     *
+     * Возвращает существующее состояние, если оно уже есть.
+     */
+    fun putIfAbsent(
+        projectName: String,
+        id: String,
+        state: NpcRuntimeState
+    ): NpcRuntimeState? =
+        index.putIfAbsent(projectName, id, state)
+
+    /**
      * Совместимость со старым API.
      */
     fun put(
