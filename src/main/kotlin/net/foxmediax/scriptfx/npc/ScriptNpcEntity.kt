@@ -267,6 +267,18 @@ class ScriptNpcEntity(
         entityData.set(DATA_LOOK, value)
     }
 
+    /**
+     * Возвращает сохранённый флаг неуязвимости NPC.
+     */
+    fun npcInvulnerabilityEnabled(): Boolean =
+        entityData.get(DATA_INVULN)
+
+    /**
+     * Возвращает сохранённый флаг поворота к игроку.
+     */
+    fun npcLookAtPlayerEnabled(): Boolean =
+        entityData.get(DATA_LOOK)
+
     override fun isInvulnerableTo(
         level: ServerLevel,
         source: DamageSource
