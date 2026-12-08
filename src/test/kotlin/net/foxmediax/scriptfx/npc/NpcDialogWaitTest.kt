@@ -249,4 +249,82 @@ class NpcDialogWaitTest {
 
         NpcDialogWait.clearPlayer(otherPlayer)
     }
+
+
+    @Test
+    fun `removing npc cancels only its unfinished dialogs`() {
+        val removedNpc = UUID.randomUUID()
+        val otherNpc = UUID.randomUUID()
+        val otherPlayer = UUID.randomUUID()
+
+        val removedSession = NpcDialogWait.begin(
+            playerId,
+            "forest",
+            removedNpc
+        )
+
+        val otherSession = NpcDialogWait.begin(
+            otherPlayer,
+            "desert",
+            otherNpc
+        )
+
+        val cancellations = NpcDialogWait.cancelForNpc(removedNpc)
+
+        assertEquals(
+            listOf(
+                NpcDialogCancellation(
+                    playerId = playerId,
+                    sessionId = removedSession.id
+                )
+            ),
+            cancellations
+        )
+
+        assertTrue(NpcDialogWait.isDone(removedSession.id))
+        assertEquals(0, NpcDialogWait.chosen(removedSession.id))
+
+        // Сессия остаётся активной до обработки ScriptRunner.
+        assertTrue(
+            NpcDialogWait.isCurrent(
+                playerId,
+                removedSession.id
+            )
+        )
+
+        // Диалог с другим NPC не затронут.
+        assertFalse(NpcDialogWait.isDone(otherSession.id))
+        assertTrue(
+            NpcDialogWait.isCurrent(
+                otherPlayer,
+                otherSession.id
+            )
+        )
+
+        NpcDialogWait.clearPlayer(otherPlayer)
+    }
+
+    @Test
+    fun `removing npc does not overwrite an already selected answer`() {
+        val npcUuid = UUID.randomUUID()
+
+        val session = NpcDialogWait.begin(
+            playerId,
+            "forest",
+            npcUuid
+        )
+
+        NpcDialogWait.notifyChoice(
+            playerId,
+            session.id,
+            3
+        )
+
+        val cancellations = NpcDialogWait.cancelForNpc(npcUuid)
+
+        assertTrue(cancellations.isEmpty())
+        assertTrue(NpcDialogWait.isDone(session.id))
+        assertEquals(3, NpcDialogWait.chosen(session.id))
+    }
+
 }
