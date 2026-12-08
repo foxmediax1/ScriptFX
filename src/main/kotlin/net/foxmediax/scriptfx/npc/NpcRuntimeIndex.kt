@@ -60,6 +60,20 @@ internal class NpcRuntimeIndex<T : Any> {
         values[NpcRuntimeKey(projectName, npcId)] = value
     }
 
+    /**
+     * Добавляет запись, только если ключ ещё не занят.
+     *
+     * Возвращает существующее значение, если запись уже была.
+     */
+    fun putIfAbsent(
+        projectName: String,
+        npcId: String,
+        value: T
+    ): T? = values.putIfAbsent(
+        NpcRuntimeKey(projectName, npcId),
+        value
+    )
+
     fun remove(
         projectName: String,
         npcId: String
