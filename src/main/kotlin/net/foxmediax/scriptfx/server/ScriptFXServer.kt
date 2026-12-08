@@ -143,6 +143,12 @@ object ScriptFXServer : ModInitializer {
         }
 
         ServerLivingEntityEvents.AFTER_DEATH.register { entity, _ ->
+            // Runtime NPC очищается независимо от того,
+            // находится ли серверный кэш в данный момент.
+            if (entity is ScriptNpcEntity) {
+                NpcManager.onEntityDeath(entity)
+            }
+
             val server = cachedServer ?: return@register
 
             if (entity is ServerPlayer) {
