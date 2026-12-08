@@ -489,8 +489,9 @@ object ScriptFXServer : ModInitializer {
             }
             .distinctBy { it.uuid }
 
-        entities.forEach {
-            it.discard()
+        entities.forEach { entity ->
+            NpcManager.cancelDialogForEntity(entity)
+            entity.discard()
         }
 
         // Административная команда удаляет все проекты с этим ID.
