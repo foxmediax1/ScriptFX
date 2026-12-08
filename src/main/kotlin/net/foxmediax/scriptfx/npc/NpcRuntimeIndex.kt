@@ -102,6 +102,34 @@ internal class NpcRuntimeIndex<T : Any> {
         return removed
     }
 
+    /**
+     * Удаляет запись с указанным NPC ID только при совпадении
+     * дополнительного условия.
+     *
+     * Удаление выполняется через remove(key, value):
+     * если параллельно запись была заменена новым значением,
+     * новая запись останется нетронутой.
+     *
+     * При нескольких совпадениях ничего не удаляется.
+     */
+    fun removeMatching(
+        npcId: String,
+        predicate: (T) -> Boolean
+    ): T? {
+        val matches = values.entries.filter {
+            it.key.npcId == npcId &&
+                    predicate(it.value)
+        }
+
+        val entry = matches.singleOrNull() ?: return null
+
+        return if (values.remove(entry.key, entry.value)) {
+            entry.value
+        } else {
+            null
+        }
+    }
+
     fun snapshot(): Map<NpcRuntimeKey, T> =
         values.toMap()
 
