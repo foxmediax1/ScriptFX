@@ -81,21 +81,13 @@ object NpcInteractClient {
         keyName: String,
         sessionId: Long
     ) {
-        if (sessionId <= 0L) {
-            return
-        }
-
-        // Не позволяем устаревшему пакету перезаписать
-        // более новую сессию.
-        if (sessionId < listenSessionId) {
+        if (sessionId <= 0L || sessionId < listenSessionId) {
             return
         }
 
         listenSessionId = sessionId
 
-        val upper = keyName
-            .trim()
-            .uppercase()
+        val upper = keyName.trim().uppercase()
 
         listenKeyName = upper
         listenGlfwKey = KEY_MAP[upper] ?: GLFW.GLFW_KEY_X
@@ -108,7 +100,19 @@ object NpcInteractClient {
     }
 
     /**
-     * Вызывается при отключении от сервера.
+     * Сбрасывает только указанную сессию.
+     * Старый пакет сброса не затрагивает новое ожидание.
+     */
+    fun clearListenSession(sessionId: Long) {
+        if (sessionId != listenSessionId) {
+            return
+        }
+
+        clearListenSession()
+    }
+
+    /**
+     * Полная очистка при отключении от сервера.
      */
     fun clearListenSession() {
         listenSessionId = 0L
