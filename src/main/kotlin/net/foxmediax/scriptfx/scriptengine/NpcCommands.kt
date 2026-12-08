@@ -152,26 +152,48 @@ object NpcCommands {
             CommandResult.Continue
         }
 
+
         register("npc_interact_key") { ctx, args ->
-            val keyName = args.getOrNull(0)?.removeSurrounding("\"")?.uppercase() ?: "X"
-            val player = ctx.player ?: ctx.server.playerList.players.firstOrNull()
+            val keyName = args.getOrNull(0)
+                ?.removeSurrounding("\"")
+                ?.trim()
+                ?.uppercase()
+                ?: "X"
+
+            val player = ctx.player
+                ?: ctx.server.playerList.players.firstOrNull()
+
             if (player == null) {
-                ScriptFXLog.warn("npc_interact_key: нет игроков на сервере")
+                ScriptFXLog.warn(
+                    "npc_interact_key: нет игроков на сервере"
+                )
                 return@register CommandResult.Continue
             }
-            val uuid = player.uuid
-            NpcInteractWait.begin(uuid, keyName)
+
+            val session = NpcInteractWait.begin(
+                playerId = player.uuid,
+                key = keyName,
+                projectName = ctx.projectName
+            )
+
             ServerPlayNetworking.send(
                 player,
-                net.foxmediax.scriptfx.network.NpcInteractListenPayload(keyName)
+                net.foxmediax.scriptfx.network.NpcInteractListenPayload(
+                    key = keyName,
+                    sessionId = session.id
+                )
             )
+
             CommandResult.WaitUntil {
-                if (NpcInteractWait.isDone(uuid)) {
-                    NpcInteractWait.clear(uuid)
+                if (NpcInteractWait.isDone(session.id)) {
+                    NpcInteractWait.clear(session.id)
                     true
-                } else false
+                } else {
+                    false
+                }
             }
         }
+
 
 
         register("npc_dialog_hud") { ctx, args ->
