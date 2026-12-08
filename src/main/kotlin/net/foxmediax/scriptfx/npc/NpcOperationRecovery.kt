@@ -41,13 +41,23 @@ internal object NpcOperationRecovery {
         NpcPersistentIndex.isAvailable(server) &&
                 NpcOperationJournal.isAvailable(server)
 
+    /**
+     * Проверяет UUID и ID.
+     *
+     * Пустой projectName у старой сущности допускается:
+     * в таком случае источником проектной привязки является
+     * запись операции.
+     */
     private fun matches(
         entity: ScriptNpcEntity,
         record: NpcOperationRecord
     ): Boolean =
         entity.uuid.toString() == record.entityUuid &&
                 entity.npcId.trim() == record.npcId &&
-                entity.projectName.trim() == record.projectName
+                (
+                        entity.projectName.isBlank() ||
+                                entity.projectName.trim() == record.projectName
+                        )
 
     private fun findLoadedEntity(
         server: MinecraftServer,
@@ -125,8 +135,13 @@ internal object NpcOperationRecovery {
 
         val server = level.server
 
+        // Fail closed: без журнала нельзя определить,
+        // не ожидает ли эта сущность удаления.
         if (!NpcOperationJournal.isAvailable(server)) {
-            NpcManager.restoreRuntimeState(entity)
+            ScriptFXLog.error(
+                "NPC recovery: журнал операций недоступен. " +
+                        "Runtime-восстановление NPC ${entity.uuid} пропущено."
+            )
             return
         }
 
@@ -338,6 +353,10 @@ internal object NpcOperationRecovery {
         )
     }
 
+    /**
+     * Завершает операцию только после освобождения
+     * принадлежащей ей записи постоянного индекса.
+     */
     private fun finishOperation(
         server: MinecraftServer,
         operation: NpcOperationRecord
@@ -350,9 +369,13 @@ internal object NpcOperationRecovery {
             return false
         }
 
+        val uuid = runCatching {
+            UUID.fromString(operation.entityUuid)
+        }.getOrNull() ?: return false
+
         return NpcOperationJournal.complete(
             server,
-            UUID.fromString(operation.entityUuid),
+            uuid,
             operation.operation
         )
     }
