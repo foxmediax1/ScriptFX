@@ -173,46 +173,101 @@ object NpcCommands {
             }
         }
 
+
         register("npc_dialog_hud") { ctx, args ->
             val serverPlayer = ctx.player
                 ?: ctx.server.playerList.players.firstOrNull()
                 ?: return@register CommandResult.Continue
 
             val joined = args.joinToString(" ")
-            val parts = joined.split("::").map { it.trim() }.filter { it.isNotEmpty() }
+            val parts = joined
+                .split("::")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
             if (parts.isEmpty()) {
                 ScriptFXLog.warn("npc_dialog_hud: пустые аргументы")
                 return@register CommandResult.Continue
             }
-            val npcId = parts[0].removeSurrounding("\"").trim()
+
+            val npcId = parts[0]
+                .removeSurrounding("\"")
+                .trim()
+
             var text = ""
             val buttons = MutableList(5) { "" }
-            for (p in parts.drop(1)) {
+
+            for (part in parts.drop(1)) {
                 when {
-                    p.startsWith("dialog_window_text", ignoreCase = true) -> {
-                        text = p.substringAfter("dialog_window_text").trim()
-                            .removePrefix("=").trim()
+                    part.startsWith(
+                        "dialog_window_text",
+                        ignoreCase = true
+                    ) -> {
+                        text = part
+                            .substringAfter("dialog_window_text")
+                            .trim()
+                            .removePrefix("=")
+                            .trim()
                             .removeSurrounding("\"")
                     }
-                    p.startsWith("button", ignoreCase = true) -> {
-                        val num = p.removePrefix("button").removePrefix("Button")
-                            .takeWhile { it.isDigit() }.toIntOrNull()
-                        val value = p.substringAfter("=").trim().removeSurrounding("\"")
-                        if (num != null && num in 1..5) buttons[num - 1] = value
+
+                    part.startsWith("button", ignoreCase = true) -> {
+                        val number = part
+                            .removePrefix("button")
+                            .removePrefix("Button")
+                            .takeWhile { it.isDigit() }
+                            .toIntOrNull()
+
+                        val value = part
+                            .substringAfter("=")
+                            .trim()
+                            .removeSurrounding("\"")
+
+                        if (number != null && number in 1..5) {
+                            buttons[number - 1] = value
+                        }
                     }
                 }
             }
 
-            val uuid = serverPlayer.uuid
+            val playerUuid = serverPlayer.uuid
             val level = serverPlayer.level() as ServerLevel
             val npc = findNpc(level, npcId, ctx.projectName)
+
             if (npc == null) {
-                ScriptFXLog.warn("npc_dialog_hud: NPC '$npcId' не найден в мире (диалог без камеры)")
+                ScriptFXLog.warn(
+                    "npc_dialog_hud: NPC '$npcId' не найден в мире " +
+                            "(диалог без камеры)"
+                )
             }
 
-            npc?.dialogFocus = uuid
+            // Создаём уникальную сессию до отправки UI.
+            val dialogSession = NpcDialogWait.begin(
+                playerId = playerUuid,
+                projectName = ctx.projectName,
+                npcUuid = npc?.uuid
+            )
 
-            // Точка возврата игрока (тело не двигаем — подлёт только на клиенте)
+            // Если новый диалог заменил старый на другом NPC,
+            // освобождаем старый NPC от фокуса игрока.
+            val previousNpc = dialogSession.replacedNpcUuid
+                ?.takeIf { it != npc?.uuid }
+                ?.let { previousUuid ->
+                    ctx.server.allLevels
+                        .asSequence()
+                        .mapNotNull {
+                            it.getEntity(previousUuid) as? ScriptNpcEntity
+                        }
+                        .firstOrNull()
+                }
+
+            if (previousNpc?.dialogFocus == playerUuid) {
+                previousNpc.dialogFocus = null
+            }
+
+            npc?.dialogFocus = playerUuid
+
+            // Точка возврата игрока.
             val backX = serverPlayer.x
             val backY = serverPlayer.y
             val backZ = serverPlayer.z
@@ -220,44 +275,94 @@ object NpcCommands {
             val backPitch = serverPlayer.xRot
             val backLevel = level
 
-            // Только чанки у NPC, без silentTp — иначе клиентская катсцена «съедается»
+            // Загружаем чанки возле NPC и игрока.
             if (npc != null) {
                 forceChunks(level, npc.x, npc.z, 4)
                 forceChunks(level, backX, backZ, 2)
             }
 
-            NpcDialogWait.begin(uuid)
             ServerPlayNetworking.send(
                 serverPlayer,
                 net.foxmediax.scriptfx.network.NpcDialogOpenPayload(
-                    npcId, text, buttons[0], buttons[1], buttons[2], buttons[3], buttons[4],
-                    npc?.id ?: -1
+                    npcId,
+                    text,
+                    buttons[0],
+                    buttons[1],
+                    buttons[2],
+                    buttons[3],
+                    buttons[4],
+                    npc?.id ?: -1,
+                    dialogSession.id
                 )
             )
 
-            fun finish(btn: Int): Boolean {
-                npc?.dialogFocus = null
-                NpcDialogWait.clear(uuid)
-                val p = ctx.server.playerList.getPlayer(uuid)
-                if (p != null) {
-                    // на случай если клиент/лаг сдвинул — вернуть точно
-                    silentTp(p, backLevel, backX, backY, backZ, backYaw, backPitch)
+            fun finish(button: Int): Boolean {
+                // Старый сценарий не должен снимать фокус
+                // с NPC, который уже обслуживает новую сессию.
+                if (NpcDialogWait.isCurrent(
+                        playerUuid,
+                        dialogSession.id
+                    )
+                ) {
+                    if (npc?.dialogFocus == playerUuid) {
+                        npc.dialogFocus = null
+                    }
                 }
-                ctx.vars["dialog_button"] = btn.toString()
-                ScriptFXLog.info("dialog_button = $btn")
+
+                NpcDialogWait.clear(dialogSession.id)
+
+                val currentPlayer =
+                    ctx.server.playerList.getPlayer(playerUuid)
+
+                if (currentPlayer != null) {
+                    silentTp(
+                        currentPlayer,
+                        backLevel,
+                        backX,
+                        backY,
+                        backZ,
+                        backYaw,
+                        backPitch
+                    )
+                }
+
+                ctx.vars["dialog_button"] = button.toString()
+
+                ScriptFXLog.info(
+                    "dialog_button = $button"
+                )
+
                 return true
             }
 
             fun step(): Boolean {
-                val p = ctx.server.playerList.getPlayer(uuid) ?: return finish(0)
+                val currentPlayer =
+                    ctx.server.playerList.getPlayer(playerUuid)
+                        ?: return finish(0)
+
                 if (npc != null && npc.isAlive) {
-                    forceChunks(p.level() as ServerLevel, npc.x, npc.z, 3)
+                    forceChunks(
+                        currentPlayer.level() as ServerLevel,
+                        npc.x,
+                        npc.z,
+                        3
+                    )
                 }
-                return if (NpcDialogWait.isDone(uuid)) finish(NpcDialogWait.chosen(uuid)) else false
+
+                return if (NpcDialogWait.isDone(dialogSession.id)) {
+                    finish(
+                        NpcDialogWait.chosen(dialogSession.id)
+                    )
+                } else {
+                    false
+                }
             }
 
-            CommandResult.WaitUntil { step() }
+            CommandResult.WaitUntil {
+                step()
+            }
         }
+
 
         register("if") { ctx, args ->
             val tokens = args
