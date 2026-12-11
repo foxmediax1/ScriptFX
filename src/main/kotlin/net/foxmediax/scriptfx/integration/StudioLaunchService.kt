@@ -1,10 +1,15 @@
-
 package net.foxmediax.scriptfx.integration
 
 import com.google.gson.GsonBuilder
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
 import net.foxmediax.scriptfx.ScriptFX
+import net.foxmediax.scriptfx.client.studio.StudioExecutableResolver
+import net.foxmediax.scriptfx.client.studio.StudioLaunchContextWriter
+import net.foxmediax.scriptfx.client.studio.StudioLaunchProtocol
+import net.foxmediax.scriptfx.client.studio.StudioLaunchRequest
+import net.foxmediax.scriptfx.client.studio.StudioLauncher
+import net.foxmediax.scriptfx.client.studio.StudioProcessStarter
 import net.foxmediax.scriptfx.config.ScriptFXConfig
 import java.io.File
 import java.io.IOException
@@ -20,7 +25,7 @@ object StudioLaunchService {
 
     private const val PROTOCOL_ID = "scriptfx-studio-launch"
     private const val PROTOCOL_VERSION = 1
-    private const val CONTEXT_ARGUMENT = "--scriptfx-context"
+    private const val CONTEXT_ARGUMENT = StudioLaunchProtocol.ARGUMENT
     private const val REQUESTED_WORKSPACE = "SCENARIOS"
 
     private val launching = AtomicBoolean(false)
@@ -176,6 +181,35 @@ object StudioLaunchService {
 
         val executable = resolveExecutable(gameRoot)
 
+        val modVersion = loader.getModContainer(ScriptFX.MOD_ID)
+            .map { it.metadata.version.friendlyString }
+            .orElse(null)
+
+        /*
+         * Windows EXE запускается через новый протестированный механизм.
+         *
+         * Для JAR и других платформ сохраняется прежняя реализация,
+         * чтобы не потерять существующую кроссплатформенную поддержку.
+         */
+        val isWindows = System.getProperty("os.name", "")
+            .contains("win", ignoreCase = true)
+
+        val isWindowsExecutable = executable.extension
+            .equals("exe", ignoreCase = true)
+
+        if (isWindows && isWindowsExecutable) {
+            launchWithStudioLauncher(
+                executable = executable,
+                gameRoot = gameRoot,
+                projectId = projectId,
+                modVersion = modVersion
+            )
+            return
+        }
+
+        /*
+         * Совместимый путь для JAR, macOS и Linux.
+         */
         val context = LaunchContext(
             minecraftRoot = gameRoot.absolutePath,
             protocol = PROTOCOL_ID,
@@ -185,9 +219,7 @@ object StudioLaunchService {
             projectId = projectId,
             projectName = projectId,
             requestedWorkspace = REQUESTED_WORKSPACE,
-            modVersion = loader.getModContainer(ScriptFX.MOD_ID)
-                .map { it.metadata.version.friendlyString }
-                .orElse(null),
+            modVersion = modVersion,
             studioVersion = null,
             gameVersion = null,
             createdAtEpochMillis = System.currentTimeMillis()
@@ -234,6 +266,61 @@ object StudioLaunchService {
                 error
             )
         }
+    }
+
+    /**
+     * Запускает Windows EXE через протестированный StudioLauncher.
+     *
+     * Путь к исполняемому файлу предварительно разрешается существующим
+     * механизмом ScriptFX. Затем StudioLauncher повторно проверяет файл,
+     * создаёт контекст и передаёт его процессу.
+     *
+     * ProcessStarter использует общий запуск процесса ScriptFX,
+     * поэтому сохраняется запись журнала studio-launch.log.
+     */
+    private fun launchWithStudioLauncher(
+        executable: File,
+        gameRoot: File,
+        projectId: String,
+        modVersion: String?
+    ) {
+        val launcher = StudioLauncher(
+            executableResolver = StudioExecutableResolver(
+                systemPropertyProvider = { property ->
+                    if (property == "scriptfx.studio.executable") {
+                        executable.absolutePath
+                    } else {
+                        null
+                    }
+                }
+            ),
+
+            contextWriter = StudioLaunchContextWriter(),
+
+            processStarter = StudioProcessStarter {
+                    resolvedExecutable,
+                    contextFile ->
+
+                startProcess(
+                    executable = resolvedExecutable,
+                    gameRoot = gameRoot,
+                    arguments = listOf(
+                        StudioLaunchProtocol.ARGUMENT,
+                        contextFile.absolutePath
+                    )
+                )
+            }
+        )
+
+        launcher.launch(
+            StudioLaunchRequest(
+                minecraftRoot = gameRoot,
+                projectId = projectId,
+                projectName = projectId,
+                requestedWorkspace = REQUESTED_WORKSPACE,
+                modVersion = modVersion
+            )
+        )
     }
 
     private fun launchStandaloneInternal() {
