@@ -1,9 +1,11 @@
+
 package net.foxmediax.scriptfx.integration
 
 import com.google.gson.GsonBuilder
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
 import net.foxmediax.scriptfx.ScriptFX
+import net.foxmediax.scriptfx.client.studio.BundledStudioInstaller
 import net.foxmediax.scriptfx.client.studio.StudioExecutableResolver
 import net.foxmediax.scriptfx.client.studio.StudioLaunchContextWriter
 import net.foxmediax.scriptfx.client.studio.StudioLaunchProtocol
@@ -25,7 +27,10 @@ object StudioLaunchService {
 
     private const val PROTOCOL_ID = "scriptfx-studio-launch"
     private const val PROTOCOL_VERSION = 1
-    private const val CONTEXT_ARGUMENT = StudioLaunchProtocol.ARGUMENT
+
+    private const val CONTEXT_ARGUMENT =
+        StudioLaunchProtocol.ARGUMENT
+
     private const val REQUESTED_WORKSPACE = "SCENARIOS"
 
     private val launching = AtomicBoolean(false)
@@ -34,6 +39,10 @@ object StudioLaunchService {
         .disableHtmlEscaping()
         .setPrettyPrinting()
         .create()
+
+    private val bundledStudioInstaller by lazy {
+        BundledStudioInstaller()
+    }
 
     private data class LaunchContext(
         val minecraftRoot: String,
@@ -53,8 +62,13 @@ object StudioLaunchService {
     /**
      * Запускает Studio с выбранным игровым проектом.
      *
-     * Studio получает одноразовый контекст Minecraft
-     * и открывает соответствующий проект.
+     * Windows:
+     * 1. Устанавливает встроенную Studio при необходимости.
+     * 2. Проверяет целостность установленной версии.
+     * 3. Создаёт контекст запуска.
+     * 4. Запускает отдельный процесс Studio.
+     *
+     * Другие платформы сохраняют прежний внешний механизм запуска.
      */
     fun launch(
         projectDirectory: File,
@@ -69,10 +83,10 @@ object StudioLaunchService {
     }
 
     /**
-     * Запускает Studio без привязки к игровому проекту.
+     * Запускает Studio без выбранного игрового проекта.
      *
-     * Используется для первого запуска, когда игровых проектов
-     * ещё нет. Studio открывает собственную главную страницу.
+     * На Windows также используется встроенная версия Studio.
+     * В этом режиме контекст проекта не передаётся.
      */
     fun launchStandalone(
         onComplete: (Result<Unit>) -> Unit
@@ -85,6 +99,10 @@ object StudioLaunchService {
         )
     }
 
+    /**
+     * Не позволяет одновременно запустить несколько экземпляров
+     * процесса установки или запуска Studio из Runtime.
+     */
     private fun launchAsync(
         action: () -> Unit,
         onComplete: (Result<Unit>) -> Unit
@@ -127,12 +145,21 @@ object StudioLaunchService {
         }
     }
 
+    /**
+     * Запускает Studio с выбранным проектом Minecraft.
+     */
     private fun launchInternal(
         projectDirectory: File
     ) {
         val loader = FabricLoader.getInstance()
-        val gameRoot = loader.gameDir.toFile().canonicalFile
 
+        val gameRoot = loader.gameDir
+            .toFile()
+            .canonicalFile
+
+        /*
+         * Сначала проверяем выбранный игровой проект.
+         */
         val projectsPath = loader.configDir
             .resolve("scriptfx")
             .resolve("projects")
@@ -143,13 +170,19 @@ object StudioLaunchService {
             )
         }
 
-        if (!Files.isDirectory(projectsPath, LinkOption.NOFOLLOW_LINKS)) {
+        if (
+            !Files.isDirectory(
+                projectsPath,
+                LinkOption.NOFOLLOW_LINKS
+            )
+        ) {
             throw IOException(
                 "Папка игровых проектов не найдена:\n$projectsPath"
             )
         }
 
-        val canonicalProjectsRoot = projectsPath.toFile().canonicalFile
+        val canonicalProjectsRoot =
+            projectsPath.toFile().canonicalFile
 
         val selectedPath = projectDirectory
             .toPath()
@@ -162,54 +195,65 @@ object StudioLaunchService {
             )
         }
 
-        if (!Files.isDirectory(selectedPath, LinkOption.NOFOLLOW_LINKS)) {
+        if (
+            !Files.isDirectory(
+                selectedPath,
+                LinkOption.NOFOLLOW_LINKS
+            )
+        ) {
             throw IOException(
                 "Выбранная папка проекта недоступна:\n$selectedPath"
             )
         }
 
-        val canonicalProject = selectedPath.toFile().canonicalFile
+        val canonicalProject =
+            selectedPath.toFile().canonicalFile
 
-        if (canonicalProject.parentFile != canonicalProjectsRoot) {
+        if (
+            canonicalProject.parentFile !=
+            canonicalProjectsRoot
+        ) {
             throw IOException(
                 "Выбранный проект находится за пределами папки projects."
             )
         }
 
         val projectId = canonicalProject.name
+
         validateProjectId(projectId)
 
-        val executable = resolveExecutable(gameRoot)
-
-        val modVersion = loader.getModContainer(ScriptFX.MOD_ID)
-            .map { it.metadata.version.friendlyString }
+        val modVersion = loader
+            .getModContainer(ScriptFX.MOD_ID)
+            .map {
+                it.metadata.version.friendlyString
+            }
             .orElse(null)
 
         /*
-         * Windows EXE запускается через новый протестированный механизм.
+         * WINDOWS: используем Studio, встроенную в JAR мода.
          *
-         * Для JAR и других платформ сохраняется прежняя реализация,
-         * чтобы не потерять существующую кроссплатформенную поддержку.
+         * Внешний путь из scriptfx.json и переменные окружения
+         * для Windows больше не нужны.
          */
-        val isWindows = System.getProperty("os.name", "")
-            .contains("win", ignoreCase = true)
+        if (isWindows()) {
+            val executable = installBundledStudio(gameRoot)
 
-        val isWindowsExecutable = executable.extension
-            .equals("exe", ignoreCase = true)
-
-        if (isWindows && isWindowsExecutable) {
             launchWithStudioLauncher(
                 executable = executable,
                 gameRoot = gameRoot,
                 projectId = projectId,
                 modVersion = modVersion
             )
+
             return
         }
 
         /*
-         * Совместимый путь для JAR, macOS и Linux.
+         * Другие платформы:
+         * сохраняем прежний внешний механизм запуска.
          */
+        val executable = resolveExecutable(gameRoot)
+
         val context = LaunchContext(
             minecraftRoot = gameRoot.absolutePath,
             protocol = PROTOCOL_ID,
@@ -225,10 +269,14 @@ object StudioLaunchService {
             createdAtEpochMillis = System.currentTimeMillis()
         )
 
-        val scriptfxDirectory = loader.configDir.resolve("scriptfx")
+        val scriptfxDirectory =
+            loader.configDir.resolve("scriptfx")
+
         ensureSafeDirectory(scriptfxDirectory)
 
-        val contextDirectory = scriptfxDirectory.resolve("launch-contexts")
+        val contextDirectory =
+            scriptfxDirectory.resolve("launch-contexts")
+
         ensureSafeDirectory(contextDirectory)
 
         val contextFile = contextDirectory.resolve(
@@ -269,14 +317,34 @@ object StudioLaunchService {
     }
 
     /**
-     * Запускает Windows EXE через протестированный StudioLauncher.
+     * Устанавливает встроенную Studio и возвращает её EXE.
      *
-     * Путь к исполняемому файлу предварительно разрешается существующим
-     * механизмом ScriptFX. Затем StudioLauncher повторно проверяет файл,
-     * создаёт контекст и передаёт его процессу.
+     * Если установленная версия совпадает с версией внутри JAR,
+     * установщик просто возвращает существующий EXE.
      *
-     * ProcessStarter использует общий запуск процесса ScriptFX,
-     * поэтому сохраняется запись журнала studio-launch.log.
+     * При обновлении мода с новой Studio установщик заменяет
+     * предыдущую версию после проверки архива.
+     */
+    private fun installBundledStudio(
+        gameRoot: File
+    ): File {
+        if (!isWindows()) {
+            throw IOException(
+                "Встроенная ScriptFX Studio пока предназначена для Windows."
+            )
+        }
+
+        return bundledStudioInstaller.install(gameRoot)
+    }
+
+    /**
+     * Запускает установленную встроенную Studio
+     * через протестированный StudioLauncher.
+     *
+     * Резолвер получает точный путь к EXE, который вернул
+     * BundledStudioInstaller.
+     *
+     * Контекст передаётся через --scriptfx-context.
      */
     private fun launchWithStudioLauncher(
         executable: File,
@@ -287,7 +355,10 @@ object StudioLaunchService {
         val launcher = StudioLauncher(
             executableResolver = StudioExecutableResolver(
                 systemPropertyProvider = { property ->
-                    if (property == "scriptfx.studio.executable") {
+                    if (
+                        property ==
+                        "scriptfx.studio.executable"
+                    ) {
                         executable.absolutePath
                     } else {
                         null
@@ -323,10 +394,21 @@ object StudioLaunchService {
         )
     }
 
+    /**
+     * Запускает Studio без передачи проекта.
+     */
     private fun launchStandaloneInternal() {
         val loader = FabricLoader.getInstance()
-        val gameRoot = loader.gameDir.toFile().canonicalFile
-        val executable = resolveExecutable(gameRoot)
+
+        val gameRoot = loader.gameDir
+            .toFile()
+            .canonicalFile
+
+        val executable = if (isWindows()) {
+            installBundledStudio(gameRoot)
+        } else {
+            resolveExecutable(gameRoot)
+        }
 
         startProcess(
             executable = executable,
@@ -335,6 +417,12 @@ object StudioLaunchService {
         )
     }
 
+    /**
+     * Общий запуск процесса.
+     *
+     * Журнал:
+     * config/scriptfx/logs/studio-launch.log
+     */
     private fun startProcess(
         executable: File,
         gameRoot: File,
@@ -342,13 +430,18 @@ object StudioLaunchService {
     ) {
         val loader = FabricLoader.getInstance()
 
-        val scriptfxDirectory = loader.configDir.resolve("scriptfx")
+        val scriptfxDirectory =
+            loader.configDir.resolve("scriptfx")
+
         ensureSafeDirectory(scriptfxDirectory)
 
-        val logsDirectory = scriptfxDirectory.resolve("logs")
+        val logsDirectory =
+            scriptfxDirectory.resolve("logs")
+
         ensureSafeDirectory(logsDirectory)
 
-        val logFile = logsDirectory.resolve("studio-launch.log")
+        val logFile =
+            logsDirectory.resolve("studio-launch.log")
 
         if (Files.isSymbolicLink(logFile)) {
             throw IOException(
@@ -361,31 +454,43 @@ object StudioLaunchService {
             arguments = arguments
         )
 
-        val processBuilder = ProcessBuilder(*command.toTypedArray()).apply {
-            directory(gameRoot)
-            redirectErrorStream(true)
-            redirectOutput(
-                ProcessBuilder.Redirect.appendTo(logFile.toFile())
-            )
-        }
+        val processBuilder =
+            ProcessBuilder(*command.toTypedArray()).apply {
+                directory(gameRoot)
+                redirectErrorStream(true)
+                redirectOutput(
+                    ProcessBuilder.Redirect.appendTo(logFile.toFile())
+                )
+            }
 
         processBuilder.start()
     }
 
+    /**
+     * Внешний поиск приложения.
+     *
+     * Используется для платформ, для которых пока нет
+     * отдельной встроенной сборки Studio.
+     */
     private fun resolveExecutable(
         gameRoot: File
     ): File {
         val configuredPath = ScriptFXConfig.studioExecutablePath
             ?.trim()
-            ?.takeIf { it.isNotEmpty() }
+            ?.takeIf {
+                it.isNotEmpty()
+            }
 
         if (configuredPath != null) {
             return validateExecutable(File(configuredPath))
         }
 
-        val environmentPath = System.getenv("SCRIPTFX_STUDIO_EXECUTABLE")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
+        val environmentPath =
+            System.getenv("SCRIPTFX_STUDIO_EXECUTABLE")
+                ?.trim()
+                ?.takeIf {
+                    it.isNotEmpty()
+                }
 
         if (environmentPath != null) {
             return validateExecutable(File(environmentPath))
@@ -400,7 +505,7 @@ object StudioLaunchService {
 
         return executable?.let(::validateExecutable)
             ?: throw IOException(
-                "Не удалось найти отдельное приложение ScriptFX Studio.\n" +
+                "Не удалось найти внешнюю ScriptFX Studio.\n" +
                         "Укажи абсолютный путь в config/scriptfx.json " +
                         "в поле studioExecutablePath или задай переменную " +
                         "среды SCRIPTFX_STUDIO_EXECUTABLE."
@@ -410,32 +515,72 @@ object StudioLaunchService {
     private fun candidateExecutables(
         gameRoot: File
     ): List<File> {
-        val os = System.getProperty("os.name", "").lowercase()
-        val home = System.getProperty("user.home")?.let(::File)
+        val os = System.getProperty("os.name", "")
+            .lowercase()
+
+        val home = System.getProperty("user.home")
+            ?.let(::File)
 
         val windows = os.contains("win")
         val mac = os.contains("mac") || os.contains("darwin")
 
-        val localAppData = System.getenv("LOCALAPPDATA")?.let(::File)
-        val programFiles = System.getenv("ProgramFiles")?.let(::File)
-        val programFilesX86 = System.getenv("ProgramFiles(x86)")?.let(::File)
+        val localAppData =
+            System.getenv("LOCALAPPDATA")?.let(::File)
+
+        val programFiles =
+            System.getenv("ProgramFiles")?.let(::File)
+
+        val programFilesX86 =
+            System.getenv("ProgramFiles(x86)")?.let(::File)
 
         return buildList {
             if (windows) {
-                add(File(gameRoot, "ScriptFX Studio/ScriptFX Studio.exe"))
-                add(File(gameRoot, "tools/ScriptFX Studio/ScriptFX Studio.exe"))
+                add(
+                    File(
+                        gameRoot,
+                        "ScriptFX Studio/ScriptFX Studio.exe"
+                    )
+                )
+
+                add(
+                    File(
+                        gameRoot,
+                        "tools/ScriptFX Studio/ScriptFX Studio.exe"
+                    )
+                )
 
                 localAppData?.let {
-                    add(File(it, "Programs/ScriptFX Studio/ScriptFX Studio.exe"))
-                    add(File(it, "ScriptFX Studio/ScriptFX Studio.exe"))
+                    add(
+                        File(
+                            it,
+                            "Programs/ScriptFX Studio/ScriptFX Studio.exe"
+                        )
+                    )
+
+                    add(
+                        File(
+                            it,
+                            "ScriptFX Studio/ScriptFX Studio.exe"
+                        )
+                    )
                 }
 
                 programFiles?.let {
-                    add(File(it, "ScriptFX Studio/ScriptFX Studio.exe"))
+                    add(
+                        File(
+                            it,
+                            "ScriptFX Studio/ScriptFX Studio.exe"
+                        )
+                    )
                 }
 
                 programFilesX86?.let {
-                    add(File(it, "ScriptFX Studio/ScriptFX Studio.exe"))
+                    add(
+                        File(
+                            it,
+                            "ScriptFX Studio/ScriptFX Studio.exe"
+                        )
+                    )
                 }
             } else if (mac) {
                 add(
@@ -457,8 +602,19 @@ object StudioLaunchService {
                 add(File("/usr/local/bin/scriptfx-studio"))
 
                 home?.let {
-                    add(File(it, ".local/bin/scriptfx-studio"))
-                    add(File(it, "Applications/ScriptFX Studio.AppImage"))
+                    add(
+                        File(
+                            it,
+                            ".local/bin/scriptfx-studio"
+                        )
+                    )
+
+                    add(
+                        File(
+                            it,
+                            "Applications/ScriptFX Studio.AppImage"
+                        )
+                    )
                 }
             }
         }
@@ -482,7 +638,12 @@ object StudioLaunchService {
             )
         }
 
-        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+        if (
+            !Files.isRegularFile(
+                path,
+                LinkOption.NOFOLLOW_LINKS
+            )
+        ) {
             throw IOException(
                 "Исполняемый файл ScriptFX Studio не найден:\n" +
                         candidate.absolutePath
@@ -497,9 +658,7 @@ object StudioLaunchService {
         }
 
         val extension = candidate.extension.lowercase()
-        val windows = System.getProperty("os.name", "")
-            .lowercase()
-            .contains("win")
+        val windows = isWindows()
 
         if (extension == "jar") {
             return candidate.canonicalFile
@@ -526,7 +685,10 @@ object StudioLaunchService {
         arguments: List<String>
     ): List<String> {
         val prefix = if (
-            executable.extension.equals("jar", ignoreCase = true)
+            executable.extension.equals(
+                "jar",
+                ignoreCase = true
+            )
         ) {
             listOf(
                 resolveJavaExecutable().absolutePath,
@@ -546,9 +708,7 @@ object StudioLaunchService {
             "bin"
         )
 
-        val windows = System.getProperty("os.name", "")
-            .lowercase()
-            .contains("win")
+        val windows = isWindows()
 
         val names = if (windows) {
             listOf("javaw.exe", "java.exe")
@@ -557,7 +717,9 @@ object StudioLaunchService {
         }
 
         return names
-            .map { File(javaBin, it) }
+            .map {
+                File(javaBin, it)
+            }
             .firstOrNull {
                 it.isFile &&
                         it.canRead() &&
@@ -572,7 +734,10 @@ object StudioLaunchService {
         path: Path
     ) {
         if (
-            Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
+            Files.exists(
+                path,
+                LinkOption.NOFOLLOW_LINKS
+            ) &&
             Files.isSymbolicLink(path)
         ) {
             throw IOException(
@@ -584,7 +749,10 @@ object StudioLaunchService {
 
         if (
             Files.isSymbolicLink(path) ||
-            !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+            !Files.isDirectory(
+                path,
+                LinkOption.NOFOLLOW_LINKS
+            )
         ) {
             throw IOException(
                 "Не удалось безопасно подготовить папку:\n$path"
@@ -613,4 +781,8 @@ object StudioLaunchService {
             )
         }
     }
+
+    private fun isWindows(): Boolean =
+        System.getProperty("os.name", "")
+            .contains("win", ignoreCase = true)
 }
