@@ -1,5 +1,10 @@
 
 import java.security.MessageDigest
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.util.Locale
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -13,39 +18,32 @@ repositories {
 	mavenCentral()
 	maven { url = "https://maven.fabricmc.net/" }
 
-	// Локальные JAR как модульные зависимости Gradle
 	flatDir {
 		dirs 'libs'
 	}
 
-	// GeckoLib
 	maven {
 		name = 'GeckoLib'
 		url = 'https://dl.cloudsmith.io/public/geckolib3/geckolib/maven/'
 	}
 
-	// Forge Config API Port
 	maven {
 		name = "Fuzs Mod Resources"
 		url = "https://raw.githubusercontent.com/Fuzss/modresources/main/maven/"
 	}
 
-	// Arc3D
 	maven {
-		name 'IzzelAliz Maven'
-		url 'https://maven.izzel.io/releases/'
+		name = 'IzzelAliz Maven'
+		url = 'https://maven.izzel.io/releases/'
 	}
 
-	// AAA Particles и AAA Particles: World
 	maven { url = "https://api.modrinth.com/maven" }
 
-	// Modrinth Maven
 	maven {
 		name = "Modrinth"
 		url = "https://api.modrinth.com/maven"
 	}
 
-	// CurseForge Maven
 	maven {
 		name = "CurseForge"
 		url = "https://cursemaven.com"
@@ -59,48 +57,35 @@ fabricApi {
 }
 
 dependencies {
-	// Minecraft и Fabric
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
-	// Fabric API
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 
-	// GeckoLib
 	implementation "com.geckolib:geckolib-fabric-26.1.2:5.5.1"
 	include "com.geckolib:geckolib-fabric-26.1.2:5.5.1"
 
-	// Forge Config API Port
 	implementation "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:26.1.5"
 	include "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:26.1.5"
 
-	// VFX Weaver
 	implementation "maven.modrinth:HBhB8m4j:oDBgLRw2"
 	include "maven.modrinth:HBhB8m4j:oDBgLRw2"
 
-	// AAA Particles
 	implementation "curse.maven:aaa-particles-979809:8402887"
 	include "curse.maven:aaa-particles-979809:8402887"
 
-	// AAA Particles: World — локальный Fabric-мод из libs
 	implementation "local:aaa_particles_world-fabric-26.1.2:2.0.0"
 	include "local:aaa_particles_world-fabric-26.1.2:2.0.0"
 
-	// Fabric Language Kotlin
 	implementation "net.fabricmc:fabric-language-kotlin:${project.kotlin_loader_version}"
 	include "net.fabricmc:fabric-language-kotlin:${project.kotlin_loader_version}"
 
-	// JUnit 5
 	testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 
-	// Kotlin test
 	testImplementation "org.jetbrains.kotlin:kotlin-test-junit5"
-
-	// Mockito
 	testImplementation "org.mockito:mockito-core:5.11.0"
 
-	// Arc3D
 	implementation "icyllis.arc3d:arc3d-core:2026.1.0"
 	include "icyllis.arc3d:arc3d-core:2026.1.0"
 
@@ -116,6 +101,7 @@ dependencies {
 
 tasks.withType(Test).configureEach {
 	useJUnitPlatform()
+
 	testLogging {
 		events "failed"
 		exceptionFormat "full"
@@ -126,6 +112,7 @@ def modVersion = project.version.toString()
 
 processResources {
 	inputs.property "version", modVersion
+
 	filesMatching("fabric.mod.json") {
 		expand "version": modVersion
 	}
@@ -157,13 +144,8 @@ jar {
 /*
  * ВСТРОЕННАЯ SCRIPT​FX STUDIO
  *
- * По умолчанию используется соседний репозиторий:
- *
+ * Стандартный путь:
  * ../ScriptFX-Studio/app/build/compose/binaries/main/app
- *
- * При необходимости путь можно переопределить:
- *
- * -PscriptfxStudioDistribution="D:/Path/To/Studio/app"
  */
 
 def studioDistributionPath = providers.gradleProperty(
@@ -179,16 +161,27 @@ def embeddedStudioResourcesDir = layout.buildDirectory.dir(
 )
 
 /*
- * Создаёт ZIP со всей распространяемой папкой Studio.
+ * ВАЖНО:
+ * FileTree создаётся во время конфигурации Gradle,
+ * а не внутри doFirst/doLast.
  *
- * Структура архива:
+ * Это необходимо для Configuration Cache.
+ */
+def studioExecutableFiles = fileTree(studioDistributionDir) {
+	include "**/*.exe"
+}
+
+/*
+ * Формирует ZIP со всем Windows-дистрибутивом Studio.
  *
- * runtime/
+ * Структура ZIP:
+ *
+ * ScriptFX Studio/
  *   ScriptFX Studio.exe
  *   app/
  *   runtime/
- *   ...
  */
+
 def bundleScriptFXStudio = tasks.register(
 		"bundleScriptFXStudio",
 		Zip
@@ -197,9 +190,8 @@ def bundleScriptFXStudio = tasks.register(
 
 	description = "Упаковывает Windows-дистрибутив ScriptFX Studio."
 
-	from(studioDistributionDir) {
-		into("runtime")
-	}
+	// Сохраняем исходную структуру папки приложения.
+	from(studioDistributionDir)
 
 	archiveFileName = "scriptfx-studio-windows-x64.zip"
 
@@ -209,57 +201,25 @@ def bundleScriptFXStudio = tasks.register(
 
 	preserveFileTimestamps = false
 	reproducibleFileOrder = true
-
-	doFirst {
-		if (!studioDistributionDir.isDirectory()) {
-			throw new GradleException(
-					"Не найдена собранная ScriptFX Studio:\n" +
-							studioDistributionDir.absolutePath +
-							"\nСначала выполни в ScriptFX-Studio:\n" +
-							".\\gradlew.bat :app:createDistributable"
-			)
-		}
-
-		def launcherFiles = studioDistributionDir.listFiles()
-				?.findAll {
-					it.isFile() &&
-							it.name.toLowerCase().endsWith(".exe")
-				}
-				?: []
-
-		if (launcherFiles.size() != 1) {
-			def found = launcherFiles.collect {
-				it.name
-			}.join(", ")
-
-			throw new GradleException(
-					"Ожидался один EXE-файл Studio в корне дистрибутива.\n" +
-							"Найдено: ${launcherFiles.size()}.\n" +
-							"Файлы: ${found}\n" +
-							"Проверь результат :app:createDistributable."
-			)
-		}
-
-		logger.lifecycle(
-				"ScriptFX Studio: ${studioDistributionDir.absolutePath}"
-		)
-
-		logger.lifecycle(
-				"Исполняемый файл: ${launcherFiles.first().name}"
-		)
-	}
 }
 
 /*
- * Подготавливает ресурсы, которые будут добавлены в JAR мода.
+ * Подготавливает ресурсы для включения в JAR.
  *
- * studio.zip — полный дистрибутив приложения.
+ * studio.zip:
+ *   полный дистрибутив Studio.
  *
- * studio.properties — метаданные:
- * - версия формата;
- * - SHA-256 архива;
- * - относительный путь к EXE.
+ * studio.properties:
+ *   версия формата;
+ *   имя ZIP;
+ *   SHA-256;
+ *   относительный путь к EXE.
  */
+
+def studioArchiveProvider = bundleScriptFXStudio.flatMap {
+	it.archiveFile
+}
+
 def prepareEmbeddedStudioResources = tasks.register(
 		"prepareEmbeddedStudioResources"
 ) {
@@ -269,50 +229,71 @@ def prepareEmbeddedStudioResources = tasks.register(
 
 	dependsOn(bundleScriptFXStudio)
 
-	inputs.file(
-			bundleScriptFXStudio.flatMap {
-				it.archiveFile
-			}
-	)
+	inputs.dir(studioDistributionDir)
+	inputs.files(studioExecutableFiles)
+	inputs.file(studioArchiveProvider)
 
 	outputs.dir(embeddedStudioResourcesDir)
 
 	doLast {
-		def launcherFiles = studioDistributionDir.listFiles()
-				?.findAll {
-					it.isFile() &&
-							it.name.toLowerCase().endsWith(".exe")
-				}
-				?: []
+		/*
+         * Используем только входы самой задачи.
+         * Gradle API Project и fileTree здесь не вызываются.
+         */
+		def taskInputFiles = inputs.files.files
+
+		def launcherFiles = taskInputFiles.findAll {
+			it.isFile() &&
+					it.name.toLowerCase(Locale.ROOT).endsWith(".exe")
+		}
 
 		if (launcherFiles.size() != 1) {
+			def found = launcherFiles.collect {
+				it.absolutePath
+			}.join(System.lineSeparator())
+
 			throw new GradleException(
-					"Не удалось однозначно определить EXE-файл ScriptFX Studio."
+					"Ожидался один EXE-файл Studio.\n" +
+							"Найдено: ${launcherFiles.size()}.\n" +
+							"Файлы:\n${found}"
 			)
 		}
 
-		def launcherName = launcherFiles.first().name
+		def archiveFiles = taskInputFiles.findAll {
+			it.isFile() &&
+					it.name == "scriptfx-studio-windows-x64.zip"
+		}
 
-		def executableRelativePath =
-				"runtime/${launcherName}"
-
-		def archiveFile = bundleScriptFXStudio
-				.get()
-				.archiveFile
-				.get()
-				.asFile
-
-		if (!archiveFile.isFile()) {
+		if (archiveFiles.size() != 1) {
 			throw new GradleException(
-					"Архив ScriptFX Studio не был создан:\n" +
-							archiveFile.absolutePath
+					"Не удалось однозначно определить ZIP-архив Studio."
 			)
 		}
+
+		def launcherFile = launcherFiles.first()
+		def archiveFile = archiveFiles.first()
+
+		def distributionRoot = studioDistributionDir
+				.canonicalFile
+				.toPath()
+
+		def executablePath = launcherFile
+				.canonicalFile
+				.toPath()
+
+		if (!executablePath.startsWith(distributionRoot)) {
+			throw new GradleException(
+					"EXE-файл Studio находится за пределами дистрибутива."
+			)
+		}
+
+		def relativeLauncherPath = distributionRoot
+				.relativize(executablePath)
+				.toString()
+				.replace("\\", "/")
 
 		/*
-         * Вычисляем SHA-256 архива.
-         * Он будет использоваться модом для проверки
-         * целостности встроенной Studio при распаковке.
+         * Вычисляем SHA-256 ZIP.
          */
 		def digest = MessageDigest.getInstance("SHA-256")
 
@@ -329,30 +310,32 @@ def prepareEmbeddedStudioResources = tasks.register(
 			String.format("%02x", it & 0xff)
 		}.join()
 
-		def outputDirectory = embeddedStudioResourcesDir.get().asFile
-
-		delete(outputDirectory)
+		/*
+         * Создаём выходные ресурсы.
+         * Используем NIO вместо project.copy/delete,
+         * чтобы не обращаться к Gradle Project из task action.
+         */
+		def outputDirectory = embeddedStudioResourcesDir
+				.get()
+				.asFile
 
 		def targetDirectory = new File(
 				outputDirectory,
 				"studio/windows-x64"
 		)
 
-		if (!targetDirectory.mkdirs() && !targetDirectory.isDirectory()) {
-			throw new GradleException(
-					"Не удалось создать каталог ресурсов Studio:\n" +
-							targetDirectory.absolutePath
-			)
-		}
+		Files.createDirectories(targetDirectory.toPath())
 
-		copy {
-			from(archiveFile)
-			into(targetDirectory)
-
-			rename {
+		def targetArchive = new File(
+				targetDirectory,
 				"studio.zip"
-			}
-		}
+		)
+
+		Files.copy(
+				archiveFile.toPath(),
+				targetArchive.toPath(),
+				StandardCopyOption.REPLACE_EXISTING
+		)
 
 		def manifestFile = new File(
 				targetDirectory,
@@ -363,34 +346,32 @@ def prepareEmbeddedStudioResources = tasks.register(
 				"formatVersion=1",
 				"archive=studio.zip",
 				"archiveSha256=${archiveSha256}",
-				"executable=${executableRelativePath}"
-		].join(System.lineSeparator()) + System.lineSeparator()
+				"executable=${relativeLauncherPath}"
+		].join(System.lineSeparator()) +
+				System.lineSeparator()
 
-		manifestFile.setText(manifest, "UTF-8")
-
-		logger.lifecycle(
-				"Встроенная Studio подготовлена."
+		Files.writeString(
+				manifestFile.toPath(),
+				manifest,
+				StandardCharsets.UTF_8,
+				StandardOpenOption.CREATE,
+				StandardOpenOption.TRUNCATE_EXISTING,
+				StandardOpenOption.WRITE
 		)
 
-		logger.lifecycle(
-				"SHA-256: ${archiveSha256}"
-		)
-
-		logger.lifecycle(
-				"EXE: ${executableRelativePath}"
-		)
+		logger.lifecycle("Встроенная Studio подготовлена.")
+		logger.lifecycle("SHA-256: ${archiveSha256}")
+		logger.lifecycle("EXE: ${relativeLauncherPath}")
 	}
 }
 
 /*
- * Добавляем ZIP и manifest непосредственно в обычный JAR.
+ * Встраиваем ресурсы в обычный JAR.
  *
- * remapJar Fabric Loom использует результат jar,
- * поэтому встроенная Studio попадёт и в итоговый mod JAR.
- *
- * Задача не является зависимостью test или compileKotlin:
- * тесты и компиляция по-прежнему могут выполняться отдельно.
+ * RemapJar Fabric Loom использует результат jar,
+ * поэтому встроенная Studio попадёт в итоговый JAR мода.
  */
+
 tasks.named("jar") {
 	dependsOn(prepareEmbeddedStudioResources)
 
